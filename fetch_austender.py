@@ -4,10 +4,10 @@ from pathlib import Path
 import time
 from http.client import HTTPException
 
-URL = (
-    "https://api.tenders.gov.au/ocds/findByDates/contractLastModified/"
-    "2026-12-01T00:00:00Z/2026-12-02T00:00:00Z"
-)
+BASE_URL = "https://api.tenders.gov.au/ocds/findByDates/contractLastModified"
+
+def build_url(start, end):
+    return f"{BASE_URL}/{start}T00:00:00Z/{end}T00:00:00Z"
 
 def fetch_page(url, attempts=3):
     for attempt in range(1, attempts + 1):
@@ -46,7 +46,8 @@ def parse_page(body):
         return None
     return data
 
-def fetch_all(url, max_pages):
+def fetch_all(start, end, max_pages):
+    url = build_url(start,end)
     found = set()
     page = 1
     while url and page <= max_pages:
@@ -54,7 +55,7 @@ def fetch_all(url, max_pages):
         if body is None:
             print(f"stopped at page {page}: could not fetch it")
             break
-        save_raw(body, f"page_{page:03d}.json")
+        save_raw(body, f"{start}_{end}_page_{page:03d}.json")
         data = parse_page(body)
         if data is None:
             print(f"stopped at page {page}: bad response")
@@ -64,7 +65,10 @@ def fetch_all(url, max_pages):
         url = data.get("links", {}).get("next")
         page += 1
         time.sleep(1)
-
+    if url:
+        print(f"stopped early: {page - 1} pages saved, more remain")
+    else:
+        print(f"reached the end after {page - 1} pages")
 
 if __name__ == "__main__":
-    fetch_all(URL, max_pages=3)
+    fetch_all("2026-10-01", "2026-11-01", max_pages=400)
