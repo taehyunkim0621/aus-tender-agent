@@ -1,0 +1,4 @@
+# Direct dependencies for Gmail OAuth and sending mail.
+google-auth==2.63.5
+google-auth-oauthlib==1.5.0
+google-api-python-client==2.204.1
