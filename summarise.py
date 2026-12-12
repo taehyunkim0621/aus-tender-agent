@@ -3,7 +3,7 @@ import sys
 import urllib.request
 from xml.sax.saxutils import escape
 
-from schema import CATEGORIES, TAGS, validate_llm_output
+from schema import CATEGORIES, LLM_OUTPUT_SCHEMA, TAGS, validate_llm_output
 
 # Fixed on purpose: the model server is this machine only, and nothing from
 # a notice can change where the request goes.
@@ -24,6 +24,8 @@ Reply with a single JSON object and nothing else, with exactly these keys:
 - "category": exactly one of: {json.dumps(list(CATEGORIES))}
 - "tags": a list of 1 to 4 tags, each exactly one of: {json.dumps(list(TAGS))}
   Use "general" only when no other tag fits, and then use it alone.
+  If the title is vague and you cannot tell what work is done, do not guess:
+  use the single tag "general".
 """
 
 # Only these fields are shown to the model. The notice id is not needed.
@@ -43,7 +45,7 @@ def call_ollama(system, user):
         "model": MODEL,
         "stream": False,          # one complete reply instead of chunks
         "think": False,           # no reasoning text before the answer
-        "format": "json",         # ask Ollama to return valid JSON only
+        "format": LLM_OUTPUT_SCHEMA,  # Ollama only produces output that fits this schema
         "options": {"temperature": 0},  # least random, most repeatable
         "messages": [
             {"role": "system", "content": system},

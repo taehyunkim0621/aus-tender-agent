@@ -37,12 +37,23 @@ LLM_OUTPUT_SCHEMA = {
     "properties": {
         "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS},
         "category": {"enum": list(CATEGORIES)},
+        # Either ["general"] alone, or 1-4 different tags from the other 17.
         "tags": {
-            "type": "array",
-            "items": {"enum": list(TAGS)},
-            "minItems": 1,
-            "maxItems": MAX_TAGS,
-            "uniqueItems": True,
+            "anyOf": [
+                {
+                    "type": "array",
+                    "items": {"enum": ["general"]},
+                    "minItems": 1,
+                    "maxItems": 1,
+                },
+                {
+                    "type": "array",
+                    "items": {"enum": [tag for tag in TAGS if tag != "general"]},
+                    "minItems": 1,
+                    "maxItems": MAX_TAGS,
+                    "uniqueItems": True,
+                },
+            ]
         },
     },
     "required": ["summary", "category", "tags"],
