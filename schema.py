@@ -1,0 +1,81 @@
+"""Allowed values and validation for what the LLM returns.
+
+The LLM may only produce summary, category and tags. Everything else
+(id, agency, supplier, value, dates) is copied from the source data.
+"""
+
+TAGS = (
+    # type of work
+    "new-build", "refurbishment", "maintenance", "demolition",
+    # services
+    "design-engineering", "project-management", "facilities-management",
+    # trades and systems
+    "electrical", "plumbing-hvac", "fire-safety", "structural",
+    "civil-works", "landscaping",
+    # sector
+    "defence", "residential", "health-education", "parks-environment",
+    # fallback
+    "general",
+)
+
+CATEGORIES = (
+    "Building maintenance",
+    "Construction works",
+    "Professional services",
+    "Civil and infrastructure",
+    "Other",
+)
+
+MAX_TAGS = 4
+MAX_SUMMARY_CHARS = 600
+
+# The same rules written as a JSON schema (useful for documenting the contract
+# and for asking an API for structured output). validate_llm_output below is
+# what actually enforces them, so no extra library is needed.
+LLM_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS},
+        "category": {"enum": list(CATEGORIES)},
+        "tags": {
+            "type": "array",
+            "items": {"enum": list(TAGS)},
+            "minItems": 1,
+            "maxItems": MAX_TAGS,
+            "uniqueItems": True,
+        },
+    },
+    "required": ["summary", "category", "tags"],
+    "additionalProperties": False,
+}
+
+
+def validate_llm_output(data):
+    """Return a clean {summary, category, tags} dict, or raise ValueError."""
+    if not isinstance(data, dict):
+        raise ValueError("output is not an object")
+
+    extra = set(data) - set(LLM_OUTPUT_SCHEMA["properties"])
+    if extra:
+        raise ValueError(f"unexpected keys: {sorted(extra)}")
+
+    summary = data.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("summary must be a non-empty string")
+    if len(summary) > MAX_SUMMARY_CHARS:
+        raise ValueError(f"summary longer than {MAX_SUMMARY_CHARS} characters")
+
+    category = data.get("category")
+    if category not in CATEGORIES:
+        raise ValueError(f"category not allowed: {category!r}")
+
+    tags = data.get("tags")
+    if not isinstance(tags, list) or not 1 <= len(tags) <= MAX_TAGS:
+        raise ValueError(f"tags must be a list of 1 to {MAX_TAGS} items")
+    for tag in tags:
+        if tag not in TAGS:
+            raise ValueError(f"tag not allowed: {tag!r}")
+    if len(set(tags)) != len(tags):
+        raise ValueError("tags contain duplicates")
+
+    return {"summary": summary.strip(), "category": category, "tags": tags}
