@@ -1,4 +1,7 @@
+import os
 import re
+from collections import Counter
+from pathlib import Path
 
 LICENCE_LINE = "Contains AusTender data, Department of Finance (CC BY 3.0 AU)"
 SOURCE_URL = "https://api.tenders.gov.au/ocds/findById/{id}"
@@ -135,6 +138,55 @@ def render_index(notices):
 """
 
 
+def write_note(vault, relative_path, text):
+    # Write one note inside the vault. Returns "created", "updated" or "unchanged".
+    vault = Path(vault).resolve()
+    target = (vault / relative_path).resolve()   # resolve() follows .. and symlinks
+    if target == vault or not target.is_relative_to(vault):
+        raise ValueError(f"path escapes the vault: {relative_path!r}")
+
+    existed = target.exists()
+    if existed and target.read_text(encoding="utf-8") == text:
+        return "unchanged"                       # nothing to do, file keeps its timestamp
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, target)                     # atomic: never a half-written note
+    return "updated" if existed else "created"
+
+
+def write_wiki(notices, vault):
+    # Writes notice, agency, supplier and index notes. One bad notice is logged
+    # and skipped; it never stops the others or leaves a broken file.
+    counts, errors, written = Counter(), [], []
+
+    for notice in notices:
+        try:
+            text = render_notice(notice)
+            status = write_note(vault, f"Notices/{notice['id']}.md", text)
+        except (KeyError, ValueError, OSError) as error:
+            errors.append(f"{notice.get('id')}: {error!r}")
+            continue
+        counts[status] += 1
+        written.append(notice)
+
+    # Agency, supplier and index notes are built only from notices that succeeded.
+    for field, folder in (("agency", "Agencies"), ("supplier", "Suppliers")):
+        for name, group in group_by(written, field).items():
+            try:
+                text = render_entity(name, field, group)
+                counts[write_note(vault, f"{folder}/{name}.md", text)] += 1
+            except (ValueError, OSError) as error:
+                errors.append(f"{folder}/{name}: {error!r}")
+    try:
+        counts[write_note(vault, "Index.md", render_index(written))] += 1
+    except (ValueError, OSError) as error:
+        errors.append(f"Index.md: {error!r}")
+
+    return counts, errors, written
+
+
 if __name__ == "__main__":
     # Checkpoint demo: print notes, write nothing.
     import json
@@ -142,6 +194,15 @@ if __name__ == "__main__":
 
     path = sys.argv[1] if len(sys.argv) > 1 else "ten_results.json"
     results = json.load(open(path))
+
+    if len(sys.argv) > 2:
+        # python wiki.py results.json VAULT_DIR  -> really write the notes
+        counts, errors, _ = write_wiki(results, sys.argv[2])
+        print(f"created: {counts['created']}  updated: {counts['updated']}  "
+              f"unchanged: {counts['unchanged']}  errors: {len(errors)}")
+        for line in errors:
+            print("  error:", line)
+        sys.exit(0)
 
     print(f"======== would write TenderWiki/Notices/{results[0]['id']}.md ========")
     print(render_notice(results[0]))

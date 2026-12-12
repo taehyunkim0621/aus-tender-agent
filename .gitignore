@@ -225,3 +225,6 @@ __marimo__/
 REQUIREMENTS.md
 CLAUDE.md
 raw/
+TenderWiki/
+# Generated notes (output of the pipeline, not source)
+TenderWiki/
