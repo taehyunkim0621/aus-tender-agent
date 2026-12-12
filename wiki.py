@@ -61,21 +61,59 @@ tags: [{tags}]
 """
 
 
+def group_by(notices, field):
+    # {clean name: [notices]} for field "agency" or "supplier". Grouping by the
+    # cleaned name matches the file name, so each group is exactly one note.
+    groups = {}
+    for notice in notices:
+        try:
+            name = safe_name(notice[field])
+        except ValueError as error:
+            print(f"skipped {notice.get('id')} in {field} notes: {error}")
+            continue
+        groups.setdefault(name, []).append(notice)
+    return groups
+
+
+def render_entity(name, kind, notices):
+    # One agency or supplier note: a hub that links to each of its notices.
+    # Totals use value_aud from the source data, never a number from the model.
+    ordered = sorted(notices, key=lambda n: (-n["value_aud"], n["id"]))
+    total = sum(n["value_aud"] for n in ordered)
+    lines = "\n".join(
+        f"- [[{n['id']}]] {clean_text(n['title'])} (${n['value_aud']:,.2f})"
+        for n in ordered
+    )
+    return f"""---
+type: {kind}
+notice_count: {len(ordered)}
+total_value_aud: {total:.2f}
+---
+# {name}
+
+**Notices:** {len(ordered)}
+**Total value:** ${total:,.2f}
+
+## Notices
+{lines}
+
+{LICENCE_LINE}
+"""
+
+
 if __name__ == "__main__":
-    # Checkpoint demo: print cards, write nothing.
+    # Checkpoint demo: print notes, write nothing.
     import json
     import sys
 
     path = sys.argv[1] if len(sys.argv) > 1 else "ten_results.json"
     results = json.load(open(path))
-    for notice in results[:2]:
-        print(f"======== would write TenderWiki/Notices/{notice['id']}.md ========")
-        print(render_notice(notice))
 
-    print("======== name and text cleaning ========")
-    for name in ("Department of Defence", "../../.bashrc", "A]] [[B", "Smith & Co: Pty/Ltd", "  . "):
-        try:
-            print(f"{name!r:28} -> {safe_name(name)!r}")
-        except ValueError as error:
-            print(f"{name!r:28} -> rejected ({error})")
-    print(clean_text("Fix #urgent [[Secret]] roof\n\nnow"))
+    print(f"======== would write TenderWiki/Notices/{results[0]['id']}.md ========")
+    print(render_notice(results[0]))
+
+    for field, kind, folder in (("agency", "agency", "Agencies"), ("supplier", "supplier", "Suppliers")):
+        groups = group_by(results, field)
+        biggest = max(groups, key=lambda name: len(groups[name]))
+        print(f"======== {len(groups)} {kind} notes; showing TenderWiki/{folder}/{biggest}.md ========")
+        print(render_entity(biggest, kind, groups[biggest]))
