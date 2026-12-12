@@ -1,7 +1,16 @@
 import json
+import sys
+import urllib.request
 from xml.sax.saxutils import escape
 
-from schema import CATEGORIES, TAGS
+from schema import CATEGORIES, TAGS, validate_llm_output
+
+# Fixed on purpose: the model server is this machine only, and nothing from
+# a notice can change where the request goes.
+OLLAMA_URL = "http://localhost:11434/api/chat"
+MODEL = "qwen3:8b"
+TIMEOUT_SECONDS = 180
+ATTEMPTS = 2  # first try plus one retry
 
 SYSTEM_PROMPT = f"""You summarise and label Australian government construction contracts.
 
@@ -14,7 +23,7 @@ Reply with a single JSON object and nothing else, with exactly these keys:
   Use only facts from the notice. Do not invent details, numbers or dates.
 - "category": exactly one of: {json.dumps(list(CATEGORIES))}
 - "tags": a list of 1 to 4 tags, each exactly one of: {json.dumps(list(TAGS))}
-  If nothing fits, use "general".
+  Use "general" only when no other tag fits, and then use it alone.
 """
 
 # Only these fields are shown to the model. The notice id is not needed.
@@ -29,8 +38,46 @@ def build_prompt(notice):
     return SYSTEM_PROMPT, user_message
 
 
+def call_ollama(system, user):
+    payload = {
+        "model": MODEL,
+        "stream": False,          # one complete reply instead of chunks
+        "think": False,           # no reasoning text before the answer
+        "format": "json",         # ask Ollama to return valid JSON only
+        "options": {"temperature": 0},  # least random, most repeatable
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        return json.loads(response.read())["message"]["content"]
+
+
+def summarise(notice):
+    # Returns the notice plus summary/category/tags, or None if every attempt fails.
+    system, user = build_prompt(notice)
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            reply = call_ollama(system, user)
+            result = validate_llm_output(json.loads(reply))
+            # Source fields come first-hand from the data; the model adds only
+            # the three validated keys.
+            return {**notice, **result}
+        except (OSError, KeyError, ValueError) as error:
+            print(f"{notice.get('id')}: attempt {attempt} failed: {error!r}")
+    return None
+
+
 if __name__ == "__main__":
-    # Checkpoint demo: print the exact text that would be sent. No API call.
+    # Checkpoint demo. Default: print the exact prompt text, no model call.
+    # With --call: send the sample notices to the local model.
     normal = {
         "id": "CN3633711",
         "source": "AusTender",
@@ -54,3 +101,8 @@ if __name__ == "__main__":
     print()
     print("=== USER (hostile title) ===")
     print(build_prompt(hostile)[1])
+
+    if "--call" in sys.argv:
+        for label, notice in (("normal", normal), ("hostile", hostile)):
+            print(f"\n=== RESULT ({label}) ===")
+            print(json.dumps(summarise(notice), indent=2))

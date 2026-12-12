@@ -77,5 +77,7 @@ def validate_llm_output(data):
             raise ValueError(f"tag not allowed: {tag!r}")
     if len(set(tags)) != len(tags):
         raise ValueError("tags contain duplicates")
+    if "general" in tags and len(tags) > 1:
+        raise ValueError('"general" is a fallback and must be the only tag')
 
     return {"summary": summary.strip(), "category": category, "tags": tags}
