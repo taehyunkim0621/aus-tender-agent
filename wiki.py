@@ -101,6 +101,40 @@ total_value_aud: {total:.2f}
 """
 
 
+NEWEST_COUNT = 20
+TOP_AGENCIES_COUNT = 10
+
+
+def render_index(notices):
+    # Front page: the newest notices (by contract start date) and the agencies
+    # with the highest total contract value.
+    newest = sorted(notices, key=lambda n: (n["start_date"], n["id"]), reverse=True)
+    newest_lines = "\n".join(
+        f"- [[{n['id']}]] {clean_text(n['title'])} "
+        f"([[{safe_name(n['agency'])}]], starts {n['start_date']})"
+        for n in newest[:NEWEST_COUNT]
+    )
+
+    agencies = group_by(notices, "agency")
+    totals = {name: sum(n["value_aud"] for n in group) for name, group in agencies.items()}
+    top = sorted(totals, key=lambda name: (-totals[name], name))[:TOP_AGENCIES_COUNT]
+    top_lines = "\n".join(
+        f"{rank}. [[{name}]] ${totals[name]:,.2f} ({len(agencies[name])} notice{'' if len(agencies[name]) == 1 else 's'})"
+        for rank, name in enumerate(top, start=1)
+    )
+
+    return f"""# Tender Wiki
+
+## Newest notices
+{newest_lines}
+
+## Top agencies by total value
+{top_lines}
+
+{LICENCE_LINE}
+"""
+
+
 if __name__ == "__main__":
     # Checkpoint demo: print notes, write nothing.
     import json
@@ -117,3 +151,6 @@ if __name__ == "__main__":
         biggest = max(groups, key=lambda name: len(groups[name]))
         print(f"======== {len(groups)} {kind} notes; showing TenderWiki/{folder}/{biggest}.md ========")
         print(render_entity(biggest, kind, groups[biggest]))
+
+    print("======== would write TenderWiki/Index.md ========")
+    print(render_index(results))
