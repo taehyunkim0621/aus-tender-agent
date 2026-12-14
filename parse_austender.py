@@ -81,19 +81,25 @@ def to_notice(release: dict) -> dict | None:
         contract = release["contracts"][0]
         if contract["value"]["currency"] != "AUD":
             raise ValueError("value is not in AUD")
+        agency = party_name(release, "procuringEntity")
+        supplier = party_name(release, "supplier")
+        # A null or empty name would be refused by the database later.
+        if not agency or not supplier:
+            raise ValueError("missing agency or supplier name")
         return {
             "id": contract["id"],
             "source": "AusTender",
             # split() with no argument + join collapses newlines and repeated spaces
             "title": " ".join(contract["description"].split()),
-            "agency": party_name(release, "procuringEntity"),
-            "supplier": party_name(release, "supplier"),
+            "agency": agency,
+            "supplier": supplier,
             # the API sends the amount as a string, so convert it to a number
             "value_aud": float(contract["value"]["amount"]),
             "start_date": local_date(contract["period"]["startDate"]),
             "end_date": local_date(contract["period"]["endDate"]),
         }
-    except (KeyError, IndexError, TypeError, ValueError) as error:
+    # AttributeError: a null description has no .split()
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as error:
         print(f"skipped release {release.get('id')}: {error!r}")
         return None
 

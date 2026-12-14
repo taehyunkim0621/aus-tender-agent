@@ -15,6 +15,7 @@ from wiki import render_notice, write_wiki
 SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
 FIRST_FETCH_FROM = "2026-11-01"   # where the first batch of raw/ files ends
 MAX_PAGES = 1000                  # safety limit for one fetch
+BATCH_SIZE = 10                   # notices summarised between saves
 
 
 def fetch_new(vault: Path = VAULT, today: date | None = None) -> bool:
@@ -106,9 +107,45 @@ def write_notes(
     return counts, render_errors + errors, written_notices
 
 
+def process_in_batches(
+    notices_to_summarise: list[dict],
+    state: dict,
+    vault: Path = VAULT,
+    batch_size: int = BATCH_SIZE,
+    summarise_one: Callable[[dict], dict | None] = summarise,
+) -> tuple[int, list[str], list[str]]:
+    """Steps 2 to 4, a few notices at a time, so a stopped run keeps the
+    batches it already finished.
+
+    Input:  notices_to_summarise - every parsed notice to handle in this run
+            state - dict from load_state
+            vault - folder for the notes and the state database
+            batch_size - notices summarised between saves
+            summarise_one - swap in a fake to test
+    Output: (saved_count, failed_ids, errors)
+    """
+    saved_count, failed_ids, errors = 0, [], []
+    for start in range(0, len(notices_to_summarise), batch_size):
+        batch = notices_to_summarise[start:start + batch_size]
+        summarised_notices, batch_failed_ids = summarise_batch(batch, batch_size, summarise_one)
+        _, batch_errors, written_notices = write_notes(state, summarised_notices, vault)
+
+        # Remember only notices whose note was written, so a failed one is
+        # retried next run. mark_done changes nothing on disk; save_state does.
+        state = mark_done(state, written_notices)
+        save_state(state, vault / STATE_FILE)
+
+        written_ids = {notice["id"] for notice in written_notices}
+        saved_count += sum(notice["id"] in written_ids for notice in summarised_notices)
+        failed_ids += batch_failed_ids
+        errors += [error for error in batch_errors if error not in errors]
+        print(f"  {start + len(batch)} of {len(notices_to_summarise)} tried, {saved_count} saved")
+    return saved_count, failed_ids, errors
+
+
 if __name__ == "__main__":
     # python pipeline.py --summarise 2  -> call the model for 2 notices
-    # python pipeline.py --write 2      -> the same, then write notes and save state
+    # python pipeline.py --write 20     -> summarise, write and save, in batches
     # --fetch may be added to any of these, to download new notices first
     arguments = [argument for argument in sys.argv[1:] if argument != "--fetch"]
     mode = arguments[0] if len(arguments) == 2 else None
@@ -137,7 +174,7 @@ if __name__ == "__main__":
     for notice in notices_to_summarise[:5]:
         print(f"  e.g. {notice['id']}  {notice['title'][:60]}")
 
-    if call_model:
+    if mode == "--summarise":
         # returns (list of summarised notices, list of failed id strings)
         summarised_notices, failed_ids = summarise_batch(notices_to_summarise, int(arguments[1]))
         print(f"summarised: {len(summarised_notices)}  failed: {len(failed_ids)}")
@@ -146,15 +183,9 @@ if __name__ == "__main__":
             print(f"  {notice['summary']}")
 
     if mode == "--write":
-        # returns (file counts, error strings, notices whose note was written)
-        counts, errors, written_notices = write_notes(work_plan["state"], summarised_notices)
-        print(f"notices in wiki: {len(written_notices)}  files created: {counts['created']}  "
-              f"updated: {counts['updated']}  unchanged: {counts['unchanged']}")
+        # returns (number saved, list of failed id strings, list of error strings)
+        saved_count, failed_ids, errors = process_in_batches(
+            notices_to_summarise[:int(arguments[1])], work_plan["state"])
+        print(f"saved this run: {saved_count}  failed to summarise: {len(failed_ids)}")
         for error in errors:
             print(f"  error: {error}")
-
-        # Step 4: remember only notices whose note was written, so a failed one
-        # is retried next run. mark_done changes nothing on disk; save_state does.
-        new_state = mark_done(work_plan["state"], written_notices)
-        save_state(new_state, VAULT / STATE_FILE)
-        print(f"notices saved in state: {len(new_state['notices'])}")
