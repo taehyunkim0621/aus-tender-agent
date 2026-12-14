@@ -19,49 +19,64 @@ LOCAL_TIME = ZoneInfo("Australia/Sydney")
 #                               ("procuringEntity" = agency, "supplier" = winner)
 
 
-def amendment_number(release):
-    # Version of this release: 0 = original, 1 = first amendment, and so on.
-    # Amendment ids end in "-A<number>", so split from the right and take it.
+def amendment_number(release: dict) -> int:
+    """Version of this release: 0 = original, 1 = first amendment, and so on.
+
+    Amendment ids end in "-A<number>", so split from the right and take it.
+    """
     amendments = release["contracts"][0].get("amendments", [])
-    numbers = [int(item["id"].rsplit("-A", 1)[1]) for item in amendments]
-    return max(numbers, default=0)
+    amendment_numbers = [int(item["id"].rsplit("-A", 1)[1]) for item in amendments]
+    return max(amendment_numbers, default=0)
 
 
-def latest_releases(releases):
-    # An amended contract is published again as a new release, so one contract
-    # can appear several times. Keep only the highest amendment per contract id.
+def latest_releases(releases: list[dict]) -> dict[str, dict]:
+    """Keep only the highest amendment of each contract, because an amended
+    contract is published again as a new release.
+
+    Input:  releases - list of OCDS releases
+    Output: dict of contract ID -> newest release
+    """
     newest_release_by_id = {}
     for release in releases:
         try:
             contract_id = release["contracts"][0]["id"]
-            number = amendment_number(release)
+            version = amendment_number(release)
         except (KeyError, IndexError, TypeError, ValueError) as error:
             print(f"skipped release {release.get('id')}: {error!r}")
             continue
-        current = newest_release_by_id.get(contract_id)
-        if current is None or number > amendment_number(current):
+        current_release = newest_release_by_id.get(contract_id)
+        if current_release is None or version > amendment_number(current_release):
             newest_release_by_id[contract_id] = release
     return newest_release_by_id
 
 
-def local_date(text):
-    # "2027-01-01T13:00:00Z" (UTC) -> "2027-01-02" (Sydney); the day can shift.
-    moment = datetime.fromisoformat(text)
-    return moment.astimezone(LOCAL_TIME).date().isoformat()
+def local_date(utc_timestamp: str) -> str:
+    """Convert a UTC timestamp to a Sydney date; the day can shift.
+
+    Example: "2027-01-01T13:00:00Z" -> "2027-01-02"
+    """
+    utc_time = datetime.fromisoformat(utc_timestamp)
+    return utc_time.astimezone(LOCAL_TIME).date().isoformat()
 
 
-def party_name(release, role):
-    # Agency and supplier share one "parties" list; find the one with this role.
+def party_name(release: dict, role: str) -> str:
+    """Output: name of the party with this role ("procuringEntity" or "supplier").
+    Raises ValueError if there is none.
+    """
     for party in release["parties"]:
         if role in party["roles"]:
             return party["name"]
     raise ValueError(f"no party with role {role}")
 
 
-def to_notice(release):
-    # Flatten one release into the small notice dict the rest of the pipeline uses.
-    # Returns None (and prints why) if the release is malformed, so one bad
-    # record never crashes the run.
+def to_notice(release: dict) -> dict | None:
+    """Flatten one release into the small notice dict the pipeline uses.
+
+    Input:  release - one OCDS release
+    Output: parsed notice (id, source, title, agency, supplier, value_aud,
+            start_date, end_date), or None if the release is malformed, so one
+            bad record never crashes the run
+    """
     try:
         contract = release["contracts"][0]
         if contract["value"]["currency"] != "AUD":
@@ -83,15 +98,17 @@ def to_notice(release):
         return None
 
 
-def load_notices(raw_dir="raw"):
-    # Everything on disk -> one clean notice per construction contract.
-    # Returns (notices, number_of_construction_contracts).
+def load_notices(raw_dir: str = "raw") -> tuple[list[dict], int]:
+    """Turn the saved raw files into one parsed notice per construction contract.
+
+    Output: (notices, construction_contract_count)
+    """
     releases = []
-    for path in sorted(Path(raw_dir).glob("*.json")):
-        releases += json.loads(path.read_bytes())["releases"]
+    for raw_path in sorted(Path(raw_dir).glob("*.json")):
+        releases += json.loads(raw_path.read_bytes())["releases"]
     construction_contract_ids = construction_ids({"releases": releases})
     newest_release_by_id = latest_releases(releases)
-    notices = [to_notice(newest_release_by_id[key]) for key in construction_contract_ids if key in newest_release_by_id]
+    notices = [to_notice(newest_release_by_id[contract_id]) for contract_id in construction_contract_ids if contract_id in newest_release_by_id]
     notices = [notice for notice in notices if notice is not None]
     notices.sort(key=lambda notice: notice["id"])
     return notices, len(construction_contract_ids)
@@ -99,20 +116,20 @@ def load_notices(raw_dir="raw"):
 
 if __name__ == "__main__":
     releases = []
-    for path in sorted(Path("raw").glob("*.json")):
-        releases += json.loads(path.read_bytes())["releases"]
+    for raw_path in sorted(Path("raw").glob("*.json")):
+        releases += json.loads(raw_path.read_bytes())["releases"]
 
     # Two passes: pick construction contracts (UNSPSC 72/30), then pick the
     # newest version of each so amendments don't create duplicates.
     construction_contract_ids = construction_ids({"releases": releases})
     newest_release_by_id = latest_releases(releases)
-    construction = {key: newest_release_by_id[key] for key in construction_contract_ids}
+    construction_releases = {contract_id: newest_release_by_id[contract_id] for contract_id in construction_contract_ids}
 
-    notices = [to_notice(release) for release in construction.values()]
+    notices = [to_notice(release) for release in construction_releases.values()]
     notices = [notice for notice in notices if notice is not None]
     notices.sort(key=lambda notice: notice["id"])
 
-    print(f"construction contracts: {len(construction)}")
+    print(f"construction contracts: {len(construction_releases)}")
     print(f"notices parsed: {len(notices)}")
     for notice in notices[:10]:
         print(json.dumps(notice, indent=2))

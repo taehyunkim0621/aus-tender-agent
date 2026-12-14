@@ -6,10 +6,12 @@ from http.client import HTTPException
 
 BASE_URL = "https://api.tenders.gov.au/ocds/findByDates/contractLastModified"
 
-def build_url(start, end):
-    return f"{BASE_URL}/{start}T00:00:00Z/{end}T00:00:00Z"
+def build_url(start_date: str, end_date: str) -> str:
+    """Input: two dates as "YYYY-MM-DD". Output: the API address for that range."""
+    return f"{BASE_URL}/{start_date}T00:00:00Z/{end_date}T00:00:00Z"
 
-def fetch_page(url, attempts=3):
+def fetch_page(url: str, attempts: int = 3) -> bytes | None:
+    """Download one page. Output: the raw response, or None if every attempt fails."""
     for attempt in range(1, attempts + 1):
         try:
             with urlopen(url, timeout=30) as response:
@@ -20,55 +22,65 @@ def fetch_page(url, attempts=3):
                 time.sleep(5)
     return None
 
-def save_raw(body, filename):
+def save_raw(response_body: bytes, filename: str) -> None:
+    """Save one untouched API response in the raw/ folder."""
     folder = Path("raw")
     folder.mkdir(exist_ok=True)
-    (folder / filename).write_bytes(body)
+    (folder / filename).write_bytes(response_body)
 
-def construction_ids(data):
-    ids = set()
-    for release in data["releases"]:
+def construction_ids(release_package: dict) -> set[str]:
+    """Input:  release_package - dict with a "releases" list, as the API returns it
+    Output: IDs of contracts with a UNSPSC code starting 72 or 30
+    """
+    contract_ids = set()
+    for release in release_package["releases"]:
         for contract in release.get("contracts", []):
             for item in contract.get("items", []):
                 code = item.get("classification", {}).get("id", "")
                 if code.startswith(("72", "30")):
-                    ids.add(contract["id"])
-    return ids
+                    contract_ids.add(contract["id"])
+    return contract_ids
 
-def parse_page(body):
+def parse_page(response_body: bytes) -> dict | None:
+    """Output: the parsed release package, or None if the response is not usable."""
     try:
-        data = json.loads(body)
+        release_package = json.loads(response_body)
     except ValueError as error:
         print(f"invalid JSON: {error}")
         return None
-    if not isinstance(data, dict) or "releases" not in data:
+    if not isinstance(release_package, dict) or "releases" not in release_package:
         print("unexpected response: no releases")
         return None
-    return data
+    return release_package
 
-def fetch_all(start, end, max_pages):
-    url = build_url(start,end)
-    found = set()
-    page = 1
-    while url and page <= max_pages:
-        body = fetch_page(url)
-        if body is None:
-            print(f"stopped at page {page}: could not fetch it")
+def fetch_all(start_date: str, end_date: str, max_pages: int) -> None:
+    """Download every page for the date range and save each one in raw/.
+
+    Input:  start_date, end_date - "YYYY-MM-DD"
+            max_pages - stop after this many pages
+    """
+    url = build_url(start_date,end_date)
+    contract_ids_found = set()
+    page_number = 1
+    while url and page_number <= max_pages:
+        response_body = fetch_page(url)
+        if response_body is None:
+            print(f"stopped at page {page_number}: could not fetch it")
             break
-        save_raw(body, f"{start}_{end}_page_{page:03d}.json")
-        data = parse_page(body)
-        if data is None:
-            print(f"stopped at page {page}: bad response")
+        save_raw(response_body, f"{start_date}_{end_date}_page_{page_number:03d}.json")
+        release_package = parse_page(response_body)
+        if release_package is None:
+            print(f"stopped at page {page_number}: bad response")
             break
-        found |= construction_ids(data)
-        print(f"page {page}: {len(found)} construction contracts so far")
-        url = data.get("links", {}).get("next")
-        page += 1
+        contract_ids_found |= construction_ids(release_package)
+        print(f"page {page_number}: {len(contract_ids_found)} construction contracts so far")
+        url = release_package.get("links", {}).get("next")
+        page_number += 1
         time.sleep(1)
     if url:
-        print(f"stopped early: {page - 1} pages saved, more remain")
+        print(f"stopped early: {page_number - 1} pages saved, more remain")
     else:
-        print(f"reached the end after {page - 1} pages")
+        print(f"reached the end after {page_number - 1} pages")
 
 if __name__ == "__main__":
     fetch_all("2026-10-01", "2026-11-01", max_pages=400)

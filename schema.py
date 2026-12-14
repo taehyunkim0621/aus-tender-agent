@@ -61,26 +61,29 @@ LLM_OUTPUT_SCHEMA = {
 }
 
 
-def validate_llm_output(data):
-    """Return a clean {summary, category, tags} dict, or raise ValueError."""
-    if not isinstance(data, dict):
+def validate_llm_output(llm_output: object) -> dict:
+    """Input:  llm_output - the model's reply after JSON parsing (could be anything)
+    Output: clean dict with summary (str), category (str) and tags (list of str)
+    Raises ValueError if the reply breaks any rule.
+    """
+    if not isinstance(llm_output, dict):
         raise ValueError("output is not an object")
 
-    extra = set(data) - set(LLM_OUTPUT_SCHEMA["properties"])
-    if extra:
-        raise ValueError(f"unexpected keys: {sorted(extra)}")
+    unexpected_keys = set(llm_output) - set(LLM_OUTPUT_SCHEMA["properties"])
+    if unexpected_keys:
+        raise ValueError(f"unexpected keys: {sorted(unexpected_keys)}")
 
-    summary = data.get("summary")
+    summary = llm_output.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         raise ValueError("summary must be a non-empty string")
     if len(summary) > MAX_SUMMARY_CHARS:
         raise ValueError(f"summary longer than {MAX_SUMMARY_CHARS} characters")
 
-    category = data.get("category")
+    category = llm_output.get("category")
     if category not in CATEGORIES:
         raise ValueError(f"category not allowed: {category!r}")
 
-    tags = data.get("tags")
+    tags = llm_output.get("tags")
     if not isinstance(tags, list) or not 1 <= len(tags) <= MAX_TAGS:
         raise ValueError(f"tags must be a list of 1 to {MAX_TAGS} items")
     for tag in tags:

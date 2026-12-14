@@ -10,18 +10,18 @@ NOTICE_ID = re.compile(r"CN\d+")          # AusTender contract notice numbers
 FORBIDDEN_IN_NAMES = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
 
 
-def clean_text(text):
-    # Free text (titles, summaries) goes into the note body. Remove characters
-    # that Obsidian would treat as markup we did not intend:
-    #   [ ]  would create or break links like [[Some Note]]
-    #   #    "#word" would create a new tag in the graph
+def clean_text(text: str) -> str:
+    """Make free text (titles, summaries) safe for a note body. Removes what
+    Obsidian would treat as markup: [ ] (links) and # (tags).
+    """
     text = re.sub(r"[\[\]#]", "", str(text))
     return " ".join(text.split())          # also collapses newlines and extra spaces
 
 
-def safe_name(text):
-    # Agency and supplier names become file names and [[link]] text, so they
-    # must not contain path separators or link characters.
+def safe_name(text: str) -> str:
+    """Make an agency or supplier name safe as a file name and [[link]] text.
+    Raises ValueError if nothing is left after cleaning.
+    """
     name = FORBIDDEN_IN_NAMES.sub(" ", str(text))
     name = " ".join(name.split()).strip(". ")   # no leading dot = no hidden file
     name = name[:100].strip(". ")
@@ -30,8 +30,10 @@ def safe_name(text):
     return name
 
 
-def render_notice(notice):
-    # Returns the full text of one notice note. Writes nothing.
+def render_notice(notice: dict) -> str:
+    """Input:  notice - summarised notice
+    Output: full text of its note. Writes nothing.
+    """
     if not NOTICE_ID.fullmatch(notice["id"]):
         raise ValueError(f"unexpected notice id: {notice['id']!r}")
 
@@ -64,41 +66,44 @@ tags: [{tags}]
 """
 
 
-def group_by(notices, field):
-    # {clean name: [notices]} for field "agency" or "supplier". Grouping by the
-    # cleaned name matches the file name, so each group is exactly one note.
-    groups = {}
+def group_by(notices: list[dict], field: str) -> dict[str, list[dict]]:
+    """Input:  field - "agency" or "supplier"
+    Output: dict of cleaned name -> its notices. The cleaned name matches the
+            file name, so each group is exactly one note.
+    """
+    notices_by_name = {}
     for notice in notices:
         try:
             name = safe_name(notice[field])
         except ValueError as error:
             print(f"skipped {notice.get('id')} in {field} notes: {error}")
             continue
-        groups.setdefault(name, []).append(notice)
-    return groups
+        notices_by_name.setdefault(name, []).append(notice)
+    return notices_by_name
 
 
-def render_entity(name, kind, notices):
-    # One agency or supplier note: a hub that links to each of its notices.
-    # Totals use value_aud from the source data, never a number from the model.
-    ordered = sorted(notices, key=lambda n: (-n["value_aud"], n["id"]))
-    total = sum(n["value_aud"] for n in ordered)
-    lines = "\n".join(
-        f"- [[{n['id']}]] {clean_text(n['title'])} (${n['value_aud']:,.2f})"
-        for n in ordered
+def render_entity(name: str, entity_type: str, notices: list[dict]) -> str:
+    """Output: text of one agency or supplier note, linking to each of its notices.
+    Totals use value_aud from the source data, never a number from the model.
+    """
+    notices_by_value = sorted(notices, key=lambda notice: (-notice["value_aud"], notice["id"]))
+    total_value = sum(notice["value_aud"] for notice in notices_by_value)
+    notice_lines = "\n".join(
+        f"- [[{notice['id']}]] {clean_text(notice['title'])} (${notice['value_aud']:,.2f})"
+        for notice in notices_by_value
     )
     return f"""---
-type: {kind}
-notice_count: {len(ordered)}
-total_value_aud: {total:.2f}
+type: {entity_type}
+notice_count: {len(notices_by_value)}
+total_value_aud: {total_value:.2f}
 ---
 # {name}
 
-**Notices:** {len(ordered)}
-**Total value:** ${total:,.2f}
+**Notices:** {len(notices_by_value)}
+**Total value:** ${total_value:,.2f}
 
 ## Notices
-{lines}
+{notice_lines}
 
 {LICENCE_LINE}
 """
@@ -108,22 +113,23 @@ NEWEST_COUNT = 20
 TOP_AGENCIES_COUNT = 10
 
 
-def render_index(notices):
-    # Front page: the newest notices (by contract start date) and the agencies
-    # with the highest total contract value.
-    newest = sorted(notices, key=lambda n: (n["start_date"], n["id"]), reverse=True)
+def render_index(notices: list[dict]) -> str:
+    """Output: the front page: newest notices (by contract start date) and the
+    agencies with the highest total contract value.
+    """
+    notices_newest_first = sorted(notices, key=lambda notice: (notice["start_date"], notice["id"]), reverse=True)
     newest_lines = "\n".join(
-        f"- [[{n['id']}]] {clean_text(n['title'])} "
-        f"([[{safe_name(n['agency'])}]], starts {n['start_date']})"
-        for n in newest[:NEWEST_COUNT]
+        f"- [[{notice['id']}]] {clean_text(notice['title'])} "
+        f"([[{safe_name(notice['agency'])}]], starts {notice['start_date']})"
+        for notice in notices_newest_first[:NEWEST_COUNT]
     )
 
-    agencies = group_by(notices, "agency")
-    totals = {name: sum(n["value_aud"] for n in group) for name, group in agencies.items()}
-    top = sorted(totals, key=lambda name: (-totals[name], name))[:TOP_AGENCIES_COUNT]
-    top_lines = "\n".join(
-        f"{rank}. [[{name}]] ${totals[name]:,.2f} ({len(agencies[name])} notice{'' if len(agencies[name]) == 1 else 's'})"
-        for rank, name in enumerate(top, start=1)
+    notices_by_agency = group_by(notices, "agency")
+    total_by_agency = {name: sum(notice["value_aud"] for notice in agency_notices) for name, agency_notices in notices_by_agency.items()}
+    top_agency_names = sorted(total_by_agency, key=lambda name: (-total_by_agency[name], name))[:TOP_AGENCIES_COUNT]
+    agency_lines = "\n".join(
+        f"{rank}. [[{name}]] ${total_by_agency[name]:,.2f} ({len(notices_by_agency[name])} notice{'' if len(notices_by_agency[name]) == 1 else 's'})"
+        for rank, name in enumerate(top_agency_names, start=1)
     )
 
     return f"""# Tender Wiki
@@ -132,59 +138,74 @@ def render_index(notices):
 {newest_lines}
 
 ## Top agencies by total value
-{top_lines}
+{agency_lines}
 
 {LICENCE_LINE}
 """
 
 
-def write_note(vault, relative_path, text):
-    # Write one note inside the vault. Returns "created", "updated" or "unchanged".
+def write_note(vault: str | Path, relative_path: str, text: str) -> str:
+    """Write one note inside the vault. Raises ValueError for a path outside it.
+
+    Output: "created", "updated" or "unchanged"
+    """
     vault = Path(vault).resolve()
-    target = (vault / relative_path).resolve()   # resolve() follows .. and symlinks
-    if target == vault or not target.is_relative_to(vault):
+    target_path = (vault / relative_path).resolve()   # resolve() follows .. and symlinks
+    if target_path == vault or not target_path.is_relative_to(vault):
         raise ValueError(f"path escapes the vault: {relative_path!r}")
 
-    existed = target.exists()
-    if existed and target.read_text(encoding="utf-8") == text:
+    already_existed = target_path.exists()
+    if already_existed and target_path.read_text(encoding="utf-8") == text:
         return "unchanged"                       # nothing to do, file keeps its timestamp
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(target.name + ".tmp")
-    temp.write_text(text, encoding="utf-8")
-    os.replace(temp, target)                     # atomic: never a half-written note
-    return "updated" if existed else "created"
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = target_path.with_name(target_path.name + ".tmp")
+    temp_path.write_text(text, encoding="utf-8")
+    os.replace(temp_path, target_path)                     # atomic: never a half-written note
+    return "updated" if already_existed else "created"
 
 
-def write_wiki(notices, vault):
-    # Writes notice, agency, supplier and index notes. One bad notice is logged
-    # and skipped; it never stops the others or leaves a broken file.
-    counts, errors, written = Counter(), [], []
+def write_wiki(
+    notices: list[dict], vault: str | Path
+) -> tuple[Counter, list[str], list[dict]]:
+    """Write the notice, agency, supplier and index notes.
+
+    One bad notice is logged and skipped; it never stops the others or leaves a
+    broken file.
+
+    Input:  notices - list of summarised notices
+            vault - folder to write into
+    Output: (counts, errors, written_notices)
+              counts - files "created", "updated" and "unchanged"
+              errors - one string per failure
+              written_notices - notices whose notice note was written
+    """
+    counts, errors, written_notices = Counter(), [], []
 
     for notice in notices:
         try:
-            text = render_notice(notice)
-            status = write_note(vault, f"Notices/{notice['id']}.md", text)
+            note_text = render_notice(notice)
+            write_status = write_note(vault, f"Notices/{notice['id']}.md", note_text)
         except (KeyError, ValueError, OSError) as error:
             errors.append(f"{notice.get('id')}: {error!r}")
             continue
-        counts[status] += 1
-        written.append(notice)
+        counts[write_status] += 1
+        written_notices.append(notice)
 
     # Agency, supplier and index notes are built only from notices that succeeded.
     for field, folder in (("agency", "Agencies"), ("supplier", "Suppliers")):
-        for name, group in group_by(written, field).items():
+        for name, entity_notices in group_by(written_notices, field).items():
             try:
-                text = render_entity(name, field, group)
-                counts[write_note(vault, f"{folder}/{name}.md", text)] += 1
+                note_text = render_entity(name, field, entity_notices)
+                counts[write_note(vault, f"{folder}/{name}.md", note_text)] += 1
             except (ValueError, OSError) as error:
                 errors.append(f"{folder}/{name}: {error!r}")
     try:
-        counts[write_note(vault, "Index.md", render_index(written))] += 1
+        counts[write_note(vault, "Index.md", render_index(written_notices))] += 1
     except (ValueError, OSError) as error:
         errors.append(f"Index.md: {error!r}")
 
-    return counts, errors, written
+    return counts, errors, written_notices
 
 
 if __name__ == "__main__":
@@ -192,26 +213,26 @@ if __name__ == "__main__":
     import json
     import sys
 
-    path = sys.argv[1] if len(sys.argv) > 1 else "ten_results.json"
-    results = json.load(open(path))
+    results_path = sys.argv[1] if len(sys.argv) > 1 else "ten_results.json"
+    summarised_notices = json.load(open(results_path))
 
     if len(sys.argv) > 2:
         # python wiki.py results.json VAULT_DIR  -> really write the notes
-        counts, errors, _ = write_wiki(results, sys.argv[2])
+        counts, errors, _ = write_wiki(summarised_notices, sys.argv[2])
         print(f"created: {counts['created']}  updated: {counts['updated']}  "
               f"unchanged: {counts['unchanged']}  errors: {len(errors)}")
-        for line in errors:
-            print("  error:", line)
+        for error in errors:
+            print("  error:", error)
         sys.exit(0)
 
-    print(f"======== would write TenderWiki/Notices/{results[0]['id']}.md ========")
-    print(render_notice(results[0]))
+    print(f"======== would write TenderWiki/Notices/{summarised_notices[0]['id']}.md ========")
+    print(render_notice(summarised_notices[0]))
 
-    for field, kind, folder in (("agency", "agency", "Agencies"), ("supplier", "supplier", "Suppliers")):
-        groups = group_by(results, field)
-        biggest = max(groups, key=lambda name: len(groups[name]))
-        print(f"======== {len(groups)} {kind} notes; showing TenderWiki/{folder}/{biggest}.md ========")
-        print(render_entity(biggest, kind, groups[biggest]))
+    for field, entity_type, folder in (("agency", "agency", "Agencies"), ("supplier", "supplier", "Suppliers")):
+        notices_by_name = group_by(summarised_notices, field)
+        biggest = max(notices_by_name, key=lambda name: len(notices_by_name[name]))
+        print(f"======== {len(notices_by_name)} {entity_type} notes; showing TenderWiki/{folder}/{biggest}.md ========")
+        print(render_entity(biggest, entity_type, notices_by_name[biggest]))
 
     print("======== would write TenderWiki/Index.md ========")
-    print(render_index(results))
+    print(render_index(summarised_notices))

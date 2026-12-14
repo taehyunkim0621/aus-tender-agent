@@ -43,22 +43,27 @@ VALUES
 """
 
 
-def fingerprint(notice):
-    source_only = {k: v for k, v in notice.items() if k not in AI_KEYS}
+def fingerprint(notice: dict) -> str:
+    """Output: SHA-256 hash of the notice's source fields (AI keys left out)."""
+    source_only = {key: value for key, value in notice.items() if key not in AI_KEYS}
     # sort_keys makes the JSON text identical for identical content,
     # so the same notice always produces the same hash.
-    text = json.dumps(source_only, sort_keys=True)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    canonical_json = json.dumps(source_only, sort_keys=True)
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
-def load_state(path):
-    # State shape: {"last_run": ..., "notices": {id: {"hash": ..., "notice": {...}}}}
-    path = Path(path)
+def load_state(state_path: str | Path) -> dict:
+    """Read the saved state from the database.
+
+    Output: {"last_run": str or None,
+             "notices": {notice_id: {"hash": str, "notice": summarised notice}}}
+    """
+    state_path = Path(state_path)
     # Checked first, because sqlite3.connect would create an empty file.
-    if not path.exists():
+    if not state_path.exists():
         return {"last_run": None, "notices": {}}
     # A damaged database raises sqlite3.DatabaseError and stops the run.
-    connection = sqlite3.connect(path)
+    connection = sqlite3.connect(state_path)
     try:
         connection.row_factory = sqlite3.Row  # rows can be read by column name
         notices = {}
@@ -74,53 +79,60 @@ def load_state(path):
     return {"last_run": last_run, "notices": notices}
 
 
-def classify(notices, state):
-    known = state["notices"]
+def classify(notices: list[dict], state: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """Input:  notices - parsed notices; state - dict from load_state
+    Output: (new, changed, duplicates), three lists of parsed notices
+    """
+    saved_notices = state["notices"]
     new, changed, duplicates = [], [], []
     for notice in notices:
-        entry = known.get(notice["id"])
-        if entry is None:
+        saved_entry = saved_notices.get(notice["id"])
+        if saved_entry is None:
             new.append(notice)
-        elif entry["hash"] != fingerprint(notice):
+        elif saved_entry["hash"] != fingerprint(notice):
             changed.append(notice)
         else:
             duplicates.append(notice)
     return new, changed, duplicates
 
 
-def mark_done(state, finished_notices):
-    # Call this only for notices whose notes were written successfully.
-    # Each one is stored whole, so agency, supplier and index notes can be
-    # rebuilt later from every notice ever processed, not just today's.
-    updated = dict(state["notices"])
+def mark_done(state: dict, finished_notices: list[dict]) -> dict:
+    """Call this only for notices whose notes were written successfully. Each is
+    stored whole, so agency, supplier and index notes can be rebuilt later.
+
+    Output: a new state dict with these notices and an updated last_run
+    """
+    notices_by_id = dict(state["notices"])
     for notice in finished_notices:
-        updated[notice["id"]] = {"hash": fingerprint(notice), "notice": notice}
+        notices_by_id[notice["id"]] = {"hash": fingerprint(notice), "notice": notice}
     return {
         "last_run": datetime.now(timezone.utc).isoformat(),
-        "notices": updated,
+        "notices": notices_by_id,
     }
 
 
-def all_notices(state):
-    return [entry["notice"] for entry in state["notices"].values()]
+def all_notices(state: dict) -> list[dict]:
+    """Output: every saved summarised notice."""
+    return [saved_entry["notice"] for saved_entry in state["notices"].values()]
 
 
-def save_state(state, path):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path)  # creates the file if it is missing
+def save_state(state: dict, state_path: str | Path) -> None:
+    """Write the state to the database, all in one transaction."""
+    state_path = Path(state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(state_path)  # creates the file if it is missing
     try:
         # One transaction: every write below is saved together, or none are.
         with connection:
             connection.execute(CREATE_NOTICES)
             connection.execute(CREATE_RUNS)
-            for entry in state["notices"].values():
-                notice = entry["notice"]
+            for saved_entry in state["notices"].values():
+                notice = saved_entry["notice"]
                 # A column cannot hold a list, so tags are stored as JSON text.
-                row = {**notice, "hash": entry["hash"], "tags": json.dumps(notice["tags"])}
+                database_row = {**notice, "hash": saved_entry["hash"], "tags": json.dumps(notice["tags"])}
                 # ":name" placeholders keep values separate from the SQL text,
                 # so a hostile title is only ever stored, never run.
-                connection.execute(SAVE_NOTICE, row)
+                connection.execute(SAVE_NOTICE, database_row)
             connection.execute("INSERT INTO runs (finished_at) VALUES (?)", (state["last_run"],))
     finally:
         connection.close()
@@ -137,9 +149,9 @@ if __name__ == "__main__":
     releases = []
     for raw_path in sorted(Path("raw").glob("*.json")):
         releases += json.loads(raw_path.read_bytes())["releases"]
-    latest = latest_releases(releases)
-    wanted = construction_ids({"releases": releases})
-    notices = [to_notice(latest[key]) for key in wanted]
+    newest_release_by_id = latest_releases(releases)
+    construction_contract_ids = construction_ids({"releases": releases})
+    notices = [to_notice(newest_release_by_id[contract_id]) for contract_id in construction_contract_ids]
     notices = [notice for notice in notices if notice is not None]
 
     state = load_state(state_path)
