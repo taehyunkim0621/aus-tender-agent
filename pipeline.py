@@ -7,7 +7,7 @@ from config import STATE_FILE, VAULT
 from dedup import all_notices, classify, load_state, mark_done, save_state
 from parse_austender import load_notices
 from summarise import summarise
-from wiki import write_wiki
+from wiki import render_notice, write_wiki
 
 SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
 
@@ -67,12 +67,20 @@ def write_notes(
     Input:  state - dict from load_state
             summarised_notices - list of notices summarised in this run
             vault - folder to write into
-    Output: (counts, errors, written_notices), as returned by write_wiki
+    Output: (counts, errors, written_notices), as returned by write_wiki, with
+            errors also listing run notices that could not become a note
     """
     notices_by_id = {notice["id"]: notice for notice in all_notices(state)}
+    render_errors = []
     for notice in summarised_notices:
+        try:
+            render_notice(notice)   # only a check: builds the text, writes nothing
+        except (KeyError, ValueError) as error:
+            render_errors.append(f"{notice.get('id')}: {error!r}")
+            continue                # keep the saved version, if there is one
         notices_by_id[notice["id"]] = notice   # a changed notice replaces the old one
-    return write_wiki(list(notices_by_id.values()), vault)
+    counts, errors, written_notices = write_wiki(list(notices_by_id.values()), vault)
+    return counts, render_errors + errors, written_notices
 
 
 if __name__ == "__main__":
