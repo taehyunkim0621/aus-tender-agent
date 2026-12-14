@@ -10,3 +10,6 @@ VAULT = Path(os.environ.get("TENDER_WIKI_DIR") or "TenderWiki").expanduser()
 
 # The state database, relative to the vault.
 STATE_FILE = Path(".state") / "state.db"
+
+# One line per run, also relative to the vault.
+LOG_FILE = Path(".state") / "run.log"

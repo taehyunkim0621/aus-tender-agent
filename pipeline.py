@@ -4,11 +4,12 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from config import STATE_FILE, VAULT
+from config import LOG_FILE, STATE_FILE, VAULT
 from dedup import (all_notices, classify, load_next_fetch_from, load_state, mark_done,
                    save_next_fetch_from, save_state)
 from fetch_austender import fetch_all
 from parse_austender import load_notices
+from runlog import append_run_log
 from summarise import summarise
 from wiki import render_notice, write_wiki
 
@@ -143,26 +144,49 @@ def process_in_batches(
     return saved_count, failed_ids, errors
 
 
-if __name__ == "__main__":
+def read_notes(vault: Path) -> dict[Path, str]:
+    """Output: the text of every note in the vault, keyed by file path."""
+    return {path: path.read_text(encoding="utf-8") for path in vault.rglob("*.md")}
+
+
+def count_changes(notes_before: dict[Path, str], notes_after: dict[Path, str]) -> tuple[int, int]:
+    """Compare two read_notes results, so each file is counted once.
+
+    Output: (created_count, updated_count)
+    """
+    created_count = sum(path not in notes_before for path in notes_after)
+    updated_count = sum(path in notes_before and notes_before[path] != text
+                        for path, text in notes_after.items())
+    return created_count, updated_count
+
+
+def run_command(mode: str | None, limit: int, fetch: bool, tally: dict[str, int]) -> None:
+    """Do what the command line asked for.
+
+    Input:  mode - "--write", "--summarise" or None (look only)
+            limit - the most notices to send to the model
+            fetch - download new notices first
+            tally - {"fetched": int, "errors": int}, filled in as the run goes,
+                    so the numbers survive a crash
+    """
     # python pipeline.py --summarise 2  -> call the model for 2 notices
     # python pipeline.py --write 20     -> summarise, write and save, in batches
     # --fetch may be added to any of these, to download new notices first
-    arguments = [argument for argument in sys.argv[1:] if argument != "--fetch"]
-    mode = arguments[0] if len(arguments) == 2 else None
     call_model = mode in ("--summarise", "--write")
 
     if mode == "--write":
-        print(f"TRIAL RUN: notes and state are written to {VAULT}")
+        print(f"RUN: notes and state are written to {VAULT}")
     elif call_model:
         print("TRIAL RUN: notices are sent to the local model, nothing is written")
     else:
-        print("DRY RUN: nothing is sent to the model and nothing is written")
+        print("DRY RUN: nothing is sent to the model and no notes are written")
 
-    if "--fetch" in sys.argv:
-        fetch_new()
+    if fetch and not fetch_new():
+        tally["errors"] += 1
 
     work_plan = plan()   # dict: see plan() for its keys
     notices_to_summarise = work_plan["new"] + work_plan["changed"]
+    tally["fetched"] = len(notices_to_summarise)
     minutes = round(len(notices_to_summarise) * SECONDS_PER_NOTICE / 60)
 
     print(f"construction contracts found : {work_plan['contracts']}")
@@ -176,7 +200,7 @@ if __name__ == "__main__":
 
     if mode == "--summarise":
         # returns (list of summarised notices, list of failed id strings)
-        summarised_notices, failed_ids = summarise_batch(notices_to_summarise, int(arguments[1]))
+        summarised_notices, failed_ids = summarise_batch(notices_to_summarise, limit)
         print(f"summarised: {len(summarised_notices)}  failed: {len(failed_ids)}")
         for notice in summarised_notices:
             print(f"{notice['id']}  {notice['category']}  {notice['tags']}")
@@ -185,7 +209,33 @@ if __name__ == "__main__":
     if mode == "--write":
         # returns (number saved, list of failed id strings, list of error strings)
         saved_count, failed_ids, errors = process_in_batches(
-            notices_to_summarise[:int(arguments[1])], work_plan["state"])
+            notices_to_summarise[:limit], work_plan["state"])
+        tally["errors"] += len(failed_ids) + len(errors)
         print(f"saved this run: {saved_count}  failed to summarise: {len(failed_ids)}")
         for error in errors:
             print(f"  error: {error}")
+
+
+def main() -> None:
+    """Read the command line, run it, and log every --write run."""
+    # --fetch may be added to any command, to download new notices first
+    arguments = [argument for argument in sys.argv[1:] if argument != "--fetch"]
+    mode, limit = (arguments[0], int(arguments[1])) if len(arguments) == 2 else (None, 0)
+
+    started = datetime.now(timezone.utc)
+    notes_before = read_notes(VAULT)
+    tally = {"fetched": 0, "errors": 0}
+    try:
+        run_command(mode, limit, "--fetch" in sys.argv, tally)
+    except BaseException:       # includes Ctrl+C
+        tally["errors"] += 1
+        raise                   # still stop, and still show the error
+    finally:                    # runs after success and after a crash
+        if mode == "--write":
+            created_count, updated_count = count_changes(notes_before, read_notes(VAULT))
+            print(append_run_log(VAULT / LOG_FILE, started, tally["fetched"],
+                                 created_count, updated_count, tally["errors"]))
+
+
+if __name__ == "__main__":
+    main()
