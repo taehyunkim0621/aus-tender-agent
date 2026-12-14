@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from config import STATE_FILE, VAULT
-from dedup import all_notices, classify, load_state
+from dedup import all_notices, classify, load_state, mark_done, save_state
 from parse_austender import load_notices
 from summarise import summarise
 from wiki import write_wiki
@@ -77,12 +77,12 @@ def write_notes(
 
 if __name__ == "__main__":
     # python pipeline.py --summarise 2  -> call the model for 2 notices
-    # python pipeline.py --write 2      -> the same, then write the notes
+    # python pipeline.py --write 2      -> the same, then write notes and save state
     mode = sys.argv[1] if len(sys.argv) == 3 else None
     call_model = mode in ("--summarise", "--write")
 
     if mode == "--write":
-        print(f"TRIAL RUN: notes are written to {VAULT}, state is not saved")
+        print(f"TRIAL RUN: notes and state are written to {VAULT}")
     elif call_model:
         print("TRIAL RUN: notices are sent to the local model, nothing is written")
     else:
@@ -116,3 +116,9 @@ if __name__ == "__main__":
               f"updated: {counts['updated']}  unchanged: {counts['unchanged']}")
         for error in errors:
             print(f"  error: {error}")
+
+        # Step 4: remember only notices whose note was written, so a failed one
+        # is retried next run. mark_done changes nothing on disk; save_state does.
+        new_state = mark_done(work_plan["state"], written_notices)
+        save_state(new_state, VAULT / STATE_FILE)
+        print(f"notices saved in state: {len(new_state['notices'])}")
