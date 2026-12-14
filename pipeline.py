@@ -1,17 +1,14 @@
-from pathlib import Path
-
+from config import STATE_FILE, VAULT
 from dedup import classify, load_state
 from parse_austender import load_notices
 
-VAULT = Path("TenderWiki")
-STATE_PATH = VAULT / ".state" / "state.db"
 SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
 
 
 def plan(vault=VAULT):
     # Step 1 of the pipeline: work out what needs doing. Changes nothing.
     notices, contract_count = load_notices()
-    state = load_state(vault / ".state" / "state.db")
+    state = load_state(vault / STATE_FILE)
     new, changed, duplicates = classify(notices, state)
     return {
         "contracts": contract_count,

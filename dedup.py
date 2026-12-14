@@ -5,7 +5,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_STATE_PATH = Path("TenderWiki/.state/state.db")
+from config import STATE_FILE, VAULT
+
+DEFAULT_STATE_PATH = VAULT / STATE_FILE
 
 # Keys the LLM adds. They are left out of the fingerprint, so a freshly parsed
 # notice and its finished (summarised) version get the same fingerprint.
