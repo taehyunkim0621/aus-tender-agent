@@ -30,8 +30,9 @@ Reply with a single JSON object and nothing else, with exactly these keys:
   use the single tag "general".
 """
 
-# Only these fields are shown to the model. The notice id is not needed.
-PROMPT_FIELDS = ("title", "agency", "supplier", "value_aud", "start_date", "end_date")
+# Only these fields are shown to the model. Value and dates are left out, so the
+# model cannot repeat them: every number in a note comes from the source data.
+PROMPT_FIELDS = ("title", "agency", "supplier")
 
 
 def build_prompt(notice: dict) -> tuple[str, str]:
