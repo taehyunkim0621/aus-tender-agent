@@ -53,11 +53,12 @@ def parse_page(response_body: bytes) -> dict | None:
         return None
     return release_package
 
-def fetch_all(start_date: str, end_date: str, max_pages: int) -> None:
+def fetch_all(start_date: str, end_date: str, max_pages: int) -> bool:
     """Download every page for the date range and save each one in raw/.
 
     Input:  start_date, end_date - "YYYY-MM-DD"
             max_pages - stop after this many pages
+    Output: True only if the last page was reached, so nothing is missing
     """
     url = build_url(start_date,end_date)
     contract_ids_found = set()
@@ -78,9 +79,11 @@ def fetch_all(start_date: str, end_date: str, max_pages: int) -> None:
         page_number += 1
         time.sleep(1)
     if url:
+        # url still holds a page we did not get: a failure, or max_pages reached
         print(f"stopped early: {page_number - 1} pages saved, more remain")
-    else:
-        print(f"reached the end after {page_number - 1} pages")
+        return False
+    print(f"reached the end after {page_number - 1} pages")
+    return True
 
 if __name__ == "__main__":
     fetch_all("2026-10-01", "2026-11-01", max_pages=400)

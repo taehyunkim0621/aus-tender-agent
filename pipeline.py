@@ -1,15 +1,38 @@
 import sys
 from collections import Counter
 from collections.abc import Callable
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from config import STATE_FILE, VAULT
-from dedup import all_notices, classify, load_state, mark_done, save_state
+from dedup import (all_notices, classify, load_fetched_until, load_state, mark_done,
+                   save_fetched_until, save_state)
+from fetch_austender import fetch_all
 from parse_austender import load_notices
 from summarise import summarise
 from wiki import render_notice, write_wiki
 
 SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
+FIRST_FETCH_FROM = "2026-11-01"   # where the first batch of raw/ files ends
+MAX_PAGES = 1000                  # safety limit for one fetch
+
+
+def fetch_new(vault: Path = VAULT, today: date | None = None) -> bool:
+    """Download everything modified since the last complete fetch.
+
+    Input:  vault - the notes folder, which holds the state database
+            today - date in UTC, as the API uses; pass one to test
+    Output: True if the fetch was complete and its date was saved
+    """
+    today = today or datetime.now(timezone.utc).date()
+    start_date = load_fetched_until(vault / STATE_FILE) or FIRST_FETCH_FROM
+    end_date = (today + timedelta(days=1)).isoformat()   # includes all of today
+    print(f"fetching notices modified from {start_date} to {end_date}")
+    if not fetch_all(start_date, end_date, max_pages=MAX_PAGES):
+        print("fetch incomplete: the date is not moved, so the next run retries")
+        return False
+    save_fetched_until(today.isoformat(), vault / STATE_FILE)
+    return True
 
 
 def plan(vault: Path = VAULT) -> dict:
@@ -86,7 +109,9 @@ def write_notes(
 if __name__ == "__main__":
     # python pipeline.py --summarise 2  -> call the model for 2 notices
     # python pipeline.py --write 2      -> the same, then write notes and save state
-    mode = sys.argv[1] if len(sys.argv) == 3 else None
+    # --fetch may be added to any of these, to download new notices first
+    arguments = [argument for argument in sys.argv[1:] if argument != "--fetch"]
+    mode = arguments[0] if len(arguments) == 2 else None
     call_model = mode in ("--summarise", "--write")
 
     if mode == "--write":
@@ -95,6 +120,9 @@ if __name__ == "__main__":
         print("TRIAL RUN: notices are sent to the local model, nothing is written")
     else:
         print("DRY RUN: nothing is sent to the model and nothing is written")
+
+    if "--fetch" in sys.argv:
+        fetch_new()
 
     work_plan = plan()   # dict: see plan() for its keys
     notices_to_summarise = work_plan["new"] + work_plan["changed"]
@@ -111,7 +139,7 @@ if __name__ == "__main__":
 
     if call_model:
         # returns (list of summarised notices, list of failed id strings)
-        summarised_notices, failed_ids = summarise_batch(notices_to_summarise, int(sys.argv[2]))
+        summarised_notices, failed_ids = summarise_batch(notices_to_summarise, int(arguments[1]))
         print(f"summarised: {len(summarised_notices)}  failed: {len(failed_ids)}")
         for notice in summarised_notices:
             print(f"{notice['id']}  {notice['category']}  {notice['tags']}")

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS notices (
 """
 
 CREATE_RUNS = "CREATE TABLE IF NOT EXISTS runs (finished_at TEXT NOT NULL)"
+CREATE_FETCHES = "CREATE TABLE IF NOT EXISTS fetches (fetched_until TEXT NOT NULL)"
 
 # "OR REPLACE": a changed notice overwrites the old row with the same id.
 SAVE_NOTICE = """
@@ -134,6 +135,40 @@ def save_state(state: dict, state_path: str | Path) -> None:
                 # so a hostile title is only ever stored, never run.
                 connection.execute(SAVE_NOTICE, database_row)
             connection.execute("INSERT INTO runs (finished_at) VALUES (?)", (state["last_run"],))
+    finally:
+        connection.close()
+
+
+def load_fetched_until(state_path: str | Path) -> str | None:
+    """Output: the date ("YYYY-MM-DD") of the last complete fetch, or None."""
+    state_path = Path(state_path)
+    if not state_path.exists():
+        return None
+    connection = sqlite3.connect(state_path)
+    try:
+        # A database saved before this table existed has no "fetches" table.
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fetches'"
+        ).fetchone()
+        if table is None:
+            return None
+        return connection.execute("SELECT MAX(fetched_until) FROM fetches").fetchone()[0]
+    finally:
+        connection.close()
+
+
+def save_fetched_until(fetched_until: str, state_path: str | Path) -> None:
+    """Record a complete fetch. Call only when fetch_all returned True."""
+    state_path = Path(state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(state_path)
+    try:
+        with connection:
+            # load_state expects these two tables whenever the file exists.
+            connection.execute(CREATE_NOTICES)
+            connection.execute(CREATE_RUNS)
+            connection.execute(CREATE_FETCHES)
+            connection.execute("INSERT INTO fetches (fetched_until) VALUES (?)", (fetched_until,))
     finally:
         connection.close()
 
