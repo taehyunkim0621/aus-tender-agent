@@ -30,6 +30,31 @@ def safe_name(text: str) -> str:
     return name
 
 
+def unify_names(notices: list[dict]) -> list[dict]:
+    """AusTender spells some companies with different capitals ("GHD PTY LTD",
+    "GHD Pty Ltd"). Give each one a single spelling: the one on its oldest
+    notice (lowest ID), so newer notices do not rename existing files.
+
+    Input:  notices - list of summarised notices
+    Output: copies in the same order; the originals are not changed
+    """
+    spellings = {}   # (field, lower-case name) -> chosen spelling
+    for notice in sorted(notices, key=lambda notice: str(notice.get("id"))):
+        for field in ("agency", "supplier"):
+            name = " ".join(str(notice.get(field, "")).split())
+            spellings.setdefault((field, name.casefold()), name)
+
+    unified_notices = []
+    for notice in notices:
+        unified_notice = dict(notice)
+        for field in ("agency", "supplier"):
+            if field in notice:
+                name = " ".join(str(notice[field]).split())
+                unified_notice[field] = spellings[(field, name.casefold())]
+        unified_notices.append(unified_notice)
+    return unified_notices
+
+
 def render_notice(notice: dict) -> str:
     """Input:  notice - summarised notice
     Output: full text of its note. Writes nothing.
@@ -181,27 +206,31 @@ def write_wiki(
               written_notices - notices whose notice note was written
     """
     counts, errors, written_notices = Counter(), [], []
+    # Notes use the unified spelling. written_notices keeps the originals, so
+    # the saved fingerprints still match the source data.
+    unified_written = []
 
-    for notice in notices:
+    for notice, unified_notice in zip(notices, unify_names(notices)):
         try:
-            note_text = render_notice(notice)
+            note_text = render_notice(unified_notice)
             write_status = write_note(vault, f"Notices/{notice['id']}.md", note_text)
         except (KeyError, ValueError, OSError) as error:
             errors.append(f"{notice.get('id')}: {error!r}")
             continue
         counts[write_status] += 1
         written_notices.append(notice)
+        unified_written.append(unified_notice)
 
     # Agency, supplier and index notes are built only from notices that succeeded.
     for field, folder in (("agency", "Agencies"), ("supplier", "Suppliers")):
-        for name, entity_notices in group_by(written_notices, field).items():
+        for name, entity_notices in group_by(unified_written, field).items():
             try:
                 note_text = render_entity(name, field, entity_notices)
                 counts[write_note(vault, f"{folder}/{name}.md", note_text)] += 1
             except (ValueError, OSError) as error:
                 errors.append(f"{folder}/{name}: {error!r}")
     try:
-        counts[write_note(vault, "Index.md", render_index(written_notices))] += 1
+        counts[write_note(vault, "Index.md", render_index(unified_written))] += 1
     except (ValueError, OSError) as error:
         errors.append(f"Index.md: {error!r}")
 
