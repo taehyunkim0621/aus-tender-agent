@@ -30,7 +30,7 @@ def amendment_number(release):
 def latest_releases(releases):
     # An amended contract is published again as a new release, so one contract
     # can appear several times. Keep only the highest amendment per contract id.
-    latest = {}
+    newest_release_by_id = {}
     for release in releases:
         try:
             contract_id = release["contracts"][0]["id"]
@@ -38,10 +38,10 @@ def latest_releases(releases):
         except (KeyError, IndexError, TypeError, ValueError) as error:
             print(f"skipped release {release.get('id')}: {error!r}")
             continue
-        current = latest.get(contract_id)
+        current = newest_release_by_id.get(contract_id)
         if current is None or number > amendment_number(current):
-            latest[contract_id] = release
-    return latest
+            newest_release_by_id[contract_id] = release
+    return newest_release_by_id
 
 
 def local_date(text):
@@ -83,6 +83,20 @@ def to_notice(release):
         return None
 
 
+def load_notices(raw_dir="raw"):
+    # Everything on disk -> one clean notice per construction contract.
+    # Returns (notices, number_of_construction_contracts).
+    releases = []
+    for path in sorted(Path(raw_dir).glob("*.json")):
+        releases += json.loads(path.read_bytes())["releases"]
+    construction_contract_ids = construction_ids({"releases": releases})
+    newest_release_by_id = latest_releases(releases)
+    notices = [to_notice(newest_release_by_id[key]) for key in construction_contract_ids if key in newest_release_by_id]
+    notices = [notice for notice in notices if notice is not None]
+    notices.sort(key=lambda notice: notice["id"])
+    return notices, len(construction_contract_ids)
+
+
 if __name__ == "__main__":
     releases = []
     for path in sorted(Path("raw").glob("*.json")):
@@ -90,9 +104,9 @@ if __name__ == "__main__":
 
     # Two passes: pick construction contracts (UNSPSC 72/30), then pick the
     # newest version of each so amendments don't create duplicates.
-    wanted = construction_ids({"releases": releases})
-    latest = latest_releases(releases)
-    construction = {key: latest[key] for key in wanted}
+    construction_contract_ids = construction_ids({"releases": releases})
+    newest_release_by_id = latest_releases(releases)
+    construction = {key: newest_release_by_id[key] for key in construction_contract_ids}
 
     notices = [to_notice(release) for release in construction.values()]
     notices = [notice for notice in notices if notice is not None]

@@ -1,0 +1,39 @@
+from pathlib import Path
+
+from dedup import classify, load_state
+from parse_austender import load_notices
+
+VAULT = Path("TenderWiki")
+STATE_PATH = VAULT / ".state" / "state.json"
+SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
+
+
+def plan(vault=VAULT):
+    # Step 1 of the pipeline: work out what needs doing. Changes nothing.
+    notices, contract_count = load_notices()
+    state = load_state(vault / ".state" / "state.json")
+    new, changed, duplicates = classify(notices, state)
+    return {
+        "contracts": contract_count,
+        "notices": notices,
+        "state": state,
+        "new": new,
+        "changed": changed,
+        "duplicates": duplicates,
+    }
+
+
+if __name__ == "__main__":
+    result = plan()
+    todo = result["new"] + result["changed"]
+    minutes = round(len(todo) * SECONDS_PER_NOTICE / 60)
+
+    print("DRY RUN: nothing is sent to the model and nothing is written")
+    print(f"construction contracts found : {result['contracts']}")
+    print(f"notices parsed               : {len(result['notices'])}")
+    print(f"already done (duplicates)    : {len(result['duplicates'])}")
+    print(f"new                          : {len(result['new'])}")
+    print(f"changed                      : {len(result['changed'])}")
+    print(f"would summarise              : {len(todo)} notices, about {minutes} minutes")
+    for notice in todo[:5]:
+        print(f"  e.g. {notice['id']}  {notice['title'][:60]}")
