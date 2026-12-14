@@ -84,13 +84,15 @@ def validate_llm_output(llm_output: object) -> dict:
         raise ValueError(f"category not allowed: {category!r}")
 
     tags = llm_output.get("tags")
+    # The model sometimes repeats a tag. A repeat adds nothing, so drop it
+    # (keeping the order) before checking the rules.
+    if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags):
+        tags = list(dict.fromkeys(tags))
     if not isinstance(tags, list) or not 1 <= len(tags) <= MAX_TAGS:
         raise ValueError(f"tags must be a list of 1 to {MAX_TAGS} items")
     for tag in tags:
         if tag not in TAGS:
             raise ValueError(f"tag not allowed: {tag!r}")
-    if len(set(tags)) != len(tags):
-        raise ValueError("tags contain duplicates")
     if "general" in tags and len(tags) > 1:
         raise ValueError('"general" is a fallback and must be the only tag')
 
