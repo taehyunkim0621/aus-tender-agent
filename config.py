@@ -2,6 +2,10 @@
 
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# Dates shown in the notes are Australian dates.
+LOCAL_TIME = ZoneInfo("Australia/Sydney")
 
 # Where the notes are written. Set the TENDER_WIKI_DIR environment variable to
 # use a folder outside the project; without it, ./TenderWiki is used.

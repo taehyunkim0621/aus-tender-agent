@@ -1,12 +1,11 @@
 import json
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+from config import LOCAL_TIME
 from fetch_austender import construction_ids
 
 # AusTender timestamps are in UTC; we show dates in Sydney time.
-LOCAL_TIME = ZoneInfo("Australia/Sydney")
 
 # Shape of one OCDS "release" (one published snapshot of a contract):
 #   release["contracts"][0]  -> the contract (always exactly one per release)

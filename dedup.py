@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import STATE_FILE, VAULT
+from config import LOCAL_TIME, STATE_FILE, VAULT
 
 DEFAULT_STATE_PATH = VAULT / STATE_FILE
 
@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS notices (
 
 CREATE_RUNS = "CREATE TABLE IF NOT EXISTS runs (finished_at TEXT NOT NULL)"
 CREATE_FETCHES = "CREATE TABLE IF NOT EXISTS fetches (next_fetch_from TEXT NOT NULL)"
+# The day each notice was first added to the wiki, for "New this week".
+CREATE_ADDED = "CREATE TABLE IF NOT EXISTS added (notice_id TEXT PRIMARY KEY, added_date TEXT NOT NULL)"
+# "OR IGNORE": a notice that already has a date keeps it.
+SAVE_ADDED = "INSERT OR IGNORE INTO added (notice_id, added_date) VALUES (?, ?)"
 
 # "OR REPLACE": a changed notice overwrites the old row with the same id.
 SAVE_NOTICE = """
@@ -53,16 +57,27 @@ def fingerprint(notice: dict) -> str:
     return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
+def has_table(connection: sqlite3.Connection, table_name: str) -> bool:
+    """Output: True if the database has this table. A database saved by an
+    earlier version of the pipeline lacks the newer tables.
+    """
+    found_row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
+    ).fetchone()
+    return found_row is not None
+
+
 def load_state(state_path: str | Path) -> dict:
     """Read the saved state from the database.
 
     Output: {"last_run": str or None,
-             "notices": {notice_id: {"hash": str, "notice": summarised notice}}}
+             "notices": {notice_id: {"hash": str, "notice": summarised notice}},
+             "added_dates": {notice_id: "YYYY-MM-DD"}}
     """
     state_path = Path(state_path)
     # Checked first, because sqlite3.connect would create an empty file.
     if not state_path.exists():
-        return {"last_run": None, "notices": {}}
+        return {"last_run": None, "notices": {}, "added_dates": {}}
     # A damaged database raises sqlite3.DatabaseError and stops the run.
     connection = sqlite3.connect(state_path)
     try:
@@ -75,9 +90,13 @@ def load_state(state_path: str | Path) -> dict:
             notices[notice["id"]] = {"hash": saved_hash, "notice": notice}
         # MAX gives the latest finish time, or None if there are no runs yet.
         last_run = connection.execute("SELECT MAX(finished_at) FROM runs").fetchone()[0]
+        added_dates = {}
+        if has_table(connection, "added"):
+            # each row is (notice_id, added_date), which dict() turns into pairs
+            added_dates = dict(connection.execute("SELECT notice_id, added_date FROM added"))
     finally:
         connection.close()
-    return {"last_run": last_run, "notices": notices}
+    return {"last_run": last_run, "notices": notices, "added_dates": added_dates}
 
 
 def classify(notices: list[dict], state: dict) -> tuple[list[dict], list[dict], list[dict]]:
@@ -97,18 +116,26 @@ def classify(notices: list[dict], state: dict) -> tuple[list[dict], list[dict], 
     return new, changed, duplicates
 
 
-def mark_done(state: dict, finished_notices: list[dict]) -> dict:
+def mark_done(state: dict, finished_notices: list[dict], today: str | None = None) -> dict:
     """Call this only for notices whose notes were written successfully. Each is
     stored whole, so agency, supplier and index notes can be rebuilt later.
 
+    Input:  state - dict from load_state
+            finished_notices - list of summarised notices
+            today - Australian date "YYYY-MM-DD"; pass one to test
     Output: a new state dict with these notices and an updated last_run
     """
+    today = today or datetime.now(LOCAL_TIME).date().isoformat()
     notices_by_id = dict(state["notices"])
+    added_dates = dict(state["added_dates"])
     for notice in finished_notices:
+        if notice["id"] not in notices_by_id:   # first time seen, not just changed
+            added_dates[notice["id"]] = today
         notices_by_id[notice["id"]] = {"hash": fingerprint(notice), "notice": notice}
     return {
         "last_run": datetime.now(timezone.utc).isoformat(),
         "notices": notices_by_id,
+        "added_dates": added_dates,
     }
 
 
@@ -127,6 +154,9 @@ def save_state(state: dict, state_path: str | Path) -> None:
         with connection:
             connection.execute(CREATE_NOTICES)
             connection.execute(CREATE_RUNS)
+            connection.execute(CREATE_ADDED)
+            for notice_id, added_date in state["added_dates"].items():
+                connection.execute(SAVE_ADDED, (notice_id, added_date))
             for saved_entry in state["notices"].values():
                 notice = saved_entry["notice"]
                 # A column cannot hold a list, so tags are stored as JSON text.
@@ -147,10 +177,7 @@ def load_next_fetch_from(state_path: str | Path) -> str | None:
     connection = sqlite3.connect(state_path)
     try:
         # A database saved before this table existed has no "fetches" table.
-        table = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fetches'"
-        ).fetchone()
-        if table is None:
+        if not has_table(connection, "fetches"):
             return None
         return connection.execute("SELECT MAX(next_fetch_from) FROM fetches").fetchone()[0]
     finally:

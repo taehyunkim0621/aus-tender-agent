@@ -138,10 +138,22 @@ NEWEST_COUNT = 20
 TOP_AGENCIES_COUNT = 10
 
 
-def render_index(notices: list[dict]) -> str:
-    """Output: the front page: newest notices (by contract start date) and the
-    agencies with the highest total contract value.
+def render_index(notices: list[dict], new_dates: dict[str, str] | None = None) -> str:
+    """Input:  notices - list of summarised notices
+            new_dates - {notice_id: "YYYY-MM-DD" added} for "New this week"
+    Output: the front page: notices added this week, newest notices (by contract
+            start date) and the agencies with the highest total contract value.
     """
+    new_dates = new_dates or {}
+    added_notices = sorted(
+        (notice for notice in notices if notice["id"] in new_dates),
+        key=lambda notice: (new_dates[notice["id"]], notice["id"]), reverse=True)
+    added_lines = "\n".join(
+        f"- [[{notice['id']}]] {clean_text(notice['title'])} "
+        f"([[{safe_name(notice['agency'])}]], added {new_dates[notice['id']]})"
+        for notice in added_notices
+    ) or "Nothing new in the last 7 days."
+
     notices_newest_first = sorted(notices, key=lambda notice: (notice["start_date"], notice["id"]), reverse=True)
     newest_lines = "\n".join(
         f"- [[{notice['id']}]] {clean_text(notice['title'])} "
@@ -158,6 +170,9 @@ def render_index(notices: list[dict]) -> str:
     )
 
     return f"""# Tender Wiki
+
+## New this week
+{added_lines}
 
 ## Newest notices
 {newest_lines}
@@ -191,7 +206,7 @@ def write_note(vault: str | Path, relative_path: str, text: str) -> str:
 
 
 def write_wiki(
-    notices: list[dict], vault: str | Path
+    notices: list[dict], vault: str | Path, new_dates: dict[str, str] | None = None
 ) -> tuple[Counter, list[str], list[dict]]:
     """Write the notice, agency, supplier and index notes.
 
@@ -200,6 +215,7 @@ def write_wiki(
 
     Input:  notices - list of summarised notices
             vault - folder to write into
+            new_dates - {notice_id: date added}, passed on to render_index
     Output: (counts, errors, written_notices)
               counts - files "created", "updated" and "unchanged"
               errors - one string per failure
@@ -230,7 +246,7 @@ def write_wiki(
             except (ValueError, OSError) as error:
                 errors.append(f"{folder}/{name}: {error!r}")
     try:
-        counts[write_note(vault, "Index.md", render_index(unified_written))] += 1
+        counts[write_note(vault, "Index.md", render_index(unified_written, new_dates))] += 1
     except (ValueError, OSError) as error:
         errors.append(f"Index.md: {error!r}")
 

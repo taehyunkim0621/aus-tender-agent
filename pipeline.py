@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from config import LOG_FILE, STATE_FILE, VAULT
+from config import LOCAL_TIME, LOG_FILE, STATE_FILE, VAULT
 from dedup import (all_notices, classify, load_next_fetch_from, load_state, mark_done,
                    save_next_fetch_from, save_state)
 from fetch_austender import fetch_all
@@ -17,6 +17,7 @@ SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
 FIRST_FETCH_FROM = "2026-11-01"   # where the first batch of raw/ files ends
 MAX_PAGES = 1000                  # safety limit for one fetch
 BATCH_SIZE = 10                   # notices summarised between saves
+NEW_DAYS = 7                      # "New this week": today and the 6 days before
 
 
 def fetch_new(vault: Path = VAULT, today: date | None = None) -> bool:
@@ -83,8 +84,18 @@ def summarise_batch(
     return summarised_notices, failed_ids
 
 
+def added_this_week(added_dates: dict[str, str], today: date) -> dict[str, str]:
+    """Input:  added_dates - {notice_id: "YYYY-MM-DD"}; today - Australian date
+    Output: only the entries from the last NEW_DAYS days
+    """
+    last_date_too_old = (today - timedelta(days=NEW_DAYS)).isoformat()
+    # "YYYY-MM-DD" text sorts in date order, so it can be compared directly
+    return {notice_id: added_date for notice_id, added_date in added_dates.items()
+            if added_date > last_date_too_old}
+
+
 def write_notes(
-    state: dict, summarised_notices: list[dict], vault: Path = VAULT
+    state: dict, summarised_notices: list[dict], vault: Path = VAULT, today: date | None = None
 ) -> tuple[Counter, list[str], list[dict]]:
     """Step 3: write notes for saved notices plus this run's notices, so agency,
     supplier and index totals cover all of them.
@@ -92,11 +103,12 @@ def write_notes(
     Input:  state - dict from load_state
             summarised_notices - list of notices summarised in this run
             vault - folder to write into
+            today - Australian date; pass one to test
     Output: (counts, errors, written_notices), as returned by write_wiki, with
             errors also listing run notices that could not become a note
     """
     notices_by_id = {notice["id"]: notice for notice in all_notices(state)}
-    render_errors = []
+    render_errors, renderable_notices = [], []
     for notice in summarised_notices:
         try:
             render_notice(notice)   # only a check: builds the text, writes nothing
@@ -104,7 +116,13 @@ def write_notes(
             render_errors.append(f"{notice.get('id')}: {error!r}")
             continue                # keep the saved version, if there is one
         notices_by_id[notice["id"]] = notice   # a changed notice replaces the old one
-    counts, errors, written_notices = write_wiki(list(notices_by_id.values()), vault)
+        renderable_notices.append(notice)
+
+    today = today or datetime.now(LOCAL_TIME).date()
+    # The dates as they will be once these notices are saved (nothing is saved here).
+    added_dates = mark_done(state, renderable_notices, today.isoformat())["added_dates"]
+    new_dates = added_this_week(added_dates, today)
+    counts, errors, written_notices = write_wiki(list(notices_by_id.values()), vault, new_dates)
     return counts, render_errors + errors, written_notices
 
 
@@ -126,6 +144,9 @@ def process_in_batches(
     Output: (saved_count, failed_ids, errors)
     """
     saved_count, failed_ids, errors = 0, [], []
+    if not notices_to_summarise:
+        # Still rewrite the notes, so old entries leave "New this week".
+        _, errors, _ = write_notes(state, [], vault)
     for start in range(0, len(notices_to_summarise), batch_size):
         batch = notices_to_summarise[start:start + batch_size]
         summarised_notices, batch_failed_ids = summarise_batch(batch, batch_size, summarise_one)
