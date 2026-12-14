@@ -5,8 +5,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from config import STATE_FILE, VAULT
-from dedup import (all_notices, classify, load_fetched_until, load_state, mark_done,
-                   save_fetched_until, save_state)
+from dedup import (all_notices, classify, load_next_fetch_from, load_state, mark_done,
+                   save_next_fetch_from, save_state)
 from fetch_austender import fetch_all
 from parse_austender import load_notices
 from summarise import summarise
@@ -25,13 +25,13 @@ def fetch_new(vault: Path = VAULT, today: date | None = None) -> bool:
     Output: True if the fetch was complete and its date was saved
     """
     today = today or datetime.now(timezone.utc).date()
-    start_date = load_fetched_until(vault / STATE_FILE) or FIRST_FETCH_FROM
+    start_date = load_next_fetch_from(vault / STATE_FILE) or FIRST_FETCH_FROM
     end_date = (today + timedelta(days=1)).isoformat()   # includes all of today
     print(f"fetching notices modified from {start_date} to {end_date}")
     if not fetch_all(start_date, end_date, max_pages=MAX_PAGES):
         print("fetch incomplete: the date is not moved, so the next run retries")
         return False
-    save_fetched_until(today.isoformat(), vault / STATE_FILE)
+    save_next_fetch_from(today.isoformat(), vault / STATE_FILE)
     return True
 
 
