@@ -1,6 +1,7 @@
 import os
 import re
 from collections import Counter
+from html import escape
 from pathlib import Path
 
 LICENCE_LINE = "Contains AusTender data, Department of Finance (CC BY 3.0 AU)"
@@ -11,10 +12,14 @@ FORBIDDEN_IN_NAMES = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
 
 
 def clean_text(text: str) -> str:
-    """Make free text (titles, summaries) safe for a note body. Removes what
-    Obsidian would treat as markup: [ ] (links) and # (tags).
+    """Make free text (titles, summaries) safe for a note body.
+
+    Input:  text - a title or summary, which may hold outside data
+    Output: the text on one line, without [ ] (links) or # (tags), and with
+            & < > escaped so that HTML is shown as text, not run
     """
     text = re.sub(r"[\[\]#]", "", str(text))
+    text = escape(text, quote=False)       # after removing #, so entities stay whole
     return " ".join(text.split())          # also collapses newlines and extra spaces
 
 
