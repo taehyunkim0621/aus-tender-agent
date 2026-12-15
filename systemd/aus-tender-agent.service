@@ -12,3 +12,6 @@ Environment=PYTHONUNBUFFERED=1
 ExecStartPre=-/usr/bin/nm-online -q
 # The virtual environment's Python, which has the Gmail libraries
 ExecStart=%h/aus-tender-agent/.venv/bin/python pipeline.py --fetch --write 500
+# After a successful run, publish the notes to the website. "-" means that if
+# publishing fails, the run is still counted as successful and its email stands.
+ExecStartPost=-%h/aus-tender-agent/publish_daily.sh

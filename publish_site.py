@@ -48,8 +48,8 @@ def add_titles(content_dir: Path, notices: list[dict]) -> None:
     Defence – GHD PTY LTD", so lists, search and the graph show the agency and,
     for an awarded contract, the supplier. The
     "# title" heading is removed, because Quartz prints the header title.
-    The "**Status:**" line becomes a green or amber box, and the value is
-    written as money, like "$135,675.90".
+    The "**Status:**" line becomes a green or amber box, the value is written
+    as money, like "$135,675.90", and a tender's dates are named opened and closes.
     """
     # The same spellings as in the notes, so a title matches the supplier's page.
     for notice in unify_names(notices):
@@ -66,7 +66,9 @@ def add_titles(content_dir: Path, notices: list[dict]) -> None:
         parts = [notice["title"], notice["agency"]]
         if notice["supplier"] is not None:      # an open tender has none yet
             parts.append(notice["supplier"])
-        full_title = " – ".join(parts)
+        # Quartz's search box shows titles as HTML and only removes tags other than
+        # <span>, so "<span onmouseover=...>" would run. No < or > means no tags.
+        full_title = re.sub(r"[<>]", "", " – ".join(parts))
         title = json.dumps(" ".join(full_title.split()), ensure_ascii=False)
         # "> [!success] text" is an Obsidian callout: a coloured box on the site.
         box_type = "warning" if is_open_tender(notice) else "success"
@@ -75,6 +77,9 @@ def add_titles(content_dir: Path, notices: list[dict]) -> None:
             # As text, the website shows it as money and lines it up with the other rows.
             header = re.sub(r"^value_aud: .*$", f'value_aud: "${notice["value_aud"]:,.2f}"',
                             header, count=1, flags=re.MULTILINE)
+        if is_open_tender(notice):
+            # For a tender these two dates are when it opened and when it closes.
+            header = header.replace("\nstart_date: ", "\nopened: ").replace("\nend_date: ", "\ncloses: ")
         note_path.write_text(f"{header}\ntitle: {title}\n---\n\n{body}", encoding="utf-8")
 
 

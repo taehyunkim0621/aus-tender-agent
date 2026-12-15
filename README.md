@@ -103,10 +103,31 @@ its own folder, `~/tender-wiki-site`. To copy the latest notes into it:
 
     .venv/bin/python publish_site.py
 
-This is run by hand and is not part of the daily pipeline. It is the one script
-that writes outside `TenderWiki/`: it replaces the notes in the site's
-`content/` folder, using only the database. Nothing goes online until that
-folder is committed and pushed.
+It is not part of the pipeline's Python code. It is the one script that writes
+outside `TenderWiki/`: it replaces the notes in the site's `content/` folder,
+using only the database. Nothing goes online until that folder is committed and
+pushed.
+
+### Automatic publishing
+
+After each successful daily run, the service also runs `publish_daily.sh`
+(`ExecStartPost` in `systemd/aus-tender-agent.service`). It exports the notes,
+stages only `content/`, and commits and pushes if anything changed. The push makes
+GitHub Actions rebuild and deploy the site (`.github/workflows/deploy.yml` in the
+site repository). A commit looks like:
+
+    Update notes 2026-12-16: 3 new, 2 changed (4 other pages)
+
+- **Author:** the commit is made as `tender-agent (automated)` with a no-reply
+  address, not as a person.
+- **Failure:** if publishing fails, the pipeline run and its email still count as
+  successful; the error is in the journal (`journalctl --user -u aus-tender-agent`).
+- **Access:** pushing uses a GitHub *deploy key* limited to the site repository
+  (SSH alias `github-tender-site` in `~/.ssh/config`), so a mistake here cannot
+  write to any other repository. The key has no passphrase, because nobody is
+  there to type one; its file is readable only by this user.
+- **Nobody reviews the notes before they go public.** Summaries and tags come from
+  a model and can be wrong (see the limits above).
 
 ## Where things are written
 
@@ -156,8 +177,12 @@ from the source data or the local config file, not from its reply.
 - An injection could still influence the summary text, or the choice among
   allowed tags.
 - Titles and summaries in notes have `[`, `]` and `#` removed and HTML escaped,
-  so a `<script>` in a title is shown as text. This has not yet been checked on a
-  published website.
+  so a `<script>` in a title is shown as text. On the website, `publish_site.py`
+  also removes `<` and `>` from titles, because Quartz's search box shows titles
+  as HTML and only strips tags other than `<span>`. Tested on 2026-12-15 with a
+  fake notice whose title held `<script>`, `<img onerror>` and `<span onmouseover>`:
+  in a local build, none of them appeared as a tag in a page or in the search
+  index. This was not tested in a browser.
 
 ## Tag accuracy for open tenders
 
