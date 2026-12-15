@@ -89,16 +89,29 @@ def is_construction(notice: dict) -> bool:
     return any(code.startswith(("72", "30")) for code in notice["unspsc_codes"])
 
 
+def newest_pages(raw_dir: str) -> list[Path]:
+    """Input:  raw_dir - folder holding files named vic_YYYY-MM-DD_page_NNN.html
+    Output: only the pages from the latest date, in page order
+    """
+    pages = sorted(Path(raw_dir).glob("vic_*.html"))
+    if not pages:
+        return []
+    # "vic_2026-12-15_page_001.html".split("_")[1] is "2026-12-15", and the
+    # last file in sorted order has the latest date.
+    newest_date = pages[-1].name.split("_")[1]
+    return [page_path for page_path in pages if page_path.name.split("_")[1] == newest_date]
+
+
 def load_vic_notices(raw_dir: str = "raw") -> tuple[list[dict], int]:
-    """Read every saved page and keep the construction notices.
+    """Read the latest fetch's pages and keep the construction notices. Older
+    pages are ignored; their notices are already in the database.
 
     Input:  raw_dir - folder holding the vic_*.html files
     Output: (construction notices sorted by id, number of rows that were skipped)
     """
     notices_by_id = {}
-    skipped_row_ids = set()     # a set, so a row seen on many days counts once
-    # File names start with the date, so later files replace older versions.
-    for raw_path in sorted(Path(raw_dir).glob("vic_*.html")):
+    skipped_row_ids = set()     # a set, so a row on two pages counts once
+    for raw_path in newest_pages(raw_dir):
         page = BeautifulSoup(raw_path.read_bytes(), "html.parser")
         for row in page.select('tr[id^="tenderRow"]'):     # id starts with tenderRow
             notice = to_notice(row)

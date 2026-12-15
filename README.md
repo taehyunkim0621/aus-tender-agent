@@ -54,3 +54,10 @@ A prompt instruction did not fix this, so `drop_unsupported_sector_tags` in
 is in the title, agency or categories. This can also remove a correct sector tag
 when none of the listed words appear. Other tags, such as trade tags, and the
 summaries are not checked and can still be wrong.
+
+## Open tenders are not followed after they close
+
+A Buying for Victoria notice is a tender still open for bids, so it has no
+supplier or value and is not part of supplier links or value totals. Once it
+closes it leaves the site's list, and its note stays as it was. The note shows
+the closing date. The agent does not look up who won.
