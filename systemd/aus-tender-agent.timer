@@ -1,0 +1,11 @@
+[Unit]
+Description=Run aus-tender-agent every day at 9am
+
+[Timer]
+# Every day at 09:00 local time
+OnCalendar=*-*-* 09:00:00
+# If the computer was off at 9am, run when the timer next starts
+Persistent=true
+
+[Install]
+WantedBy=timers.target

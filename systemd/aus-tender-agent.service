@@ -1,0 +1,14 @@
+[Unit]
+Description=Fetch, summarise and report new construction contracts
+
+[Service]
+# oneshot: runs to the end and exits; systemd sets no start time limit
+Type=oneshot
+# %h is your home folder. raw/ and TenderWiki/ are relative to this folder.
+WorkingDirectory=%h/aus-tender-agent
+# Show output in the journal as it happens
+Environment=PYTHONUNBUFFERED=1
+# Wait for the network, e.g. just after boot. "-" means carry on if it fails.
+ExecStartPre=-/usr/bin/nm-online -q
+# The virtual environment's Python, which has the Gmail libraries
+ExecStart=%h/aus-tender-agent/.venv/bin/python pipeline.py --fetch --write 500
