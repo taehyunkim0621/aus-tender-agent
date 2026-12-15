@@ -11,6 +11,7 @@ from fetch_austender import fetch_all
 from parse_austender import load_notices
 from report import build_report
 from runlog import append_run_log
+from send_email import send_email
 from summarise import summarise
 from wiki import render_notice, write_wiki
 
@@ -266,13 +267,19 @@ def main() -> None:
             created_count, updated_count = count_changes(notes_before, read_notes(VAULT))
             print(append_run_log(VAULT / LOG_FILE, started, tally["fetched"],
                                  created_count, updated_count, len(tally["errors"])))
-            # returns (subject string, body string); printed for now, not sent
+            # returns (subject string, body string)
             subject, body = build_report(
                 started=started, collected=tally["fetched"],
                 duplicates=tally["duplicates"], summarised=tally["summarised"],
                 created=created_count, updated=updated_count, errors=tally["errors"],
                 new_notices=tally["new_notices"], crashed=crashed)
-            print(f"\nSubject: {subject}\n\n{body}")
+            try:
+                send_email(subject, body)
+                print("report emailed")
+            except Exception as error:
+                # send_email has logged the details. Raising here would fail a
+                # good run, or replace the error that stopped a bad one.
+                print(f"report not sent: {type(error).__name__}")
 
 
 if __name__ == "__main__":
