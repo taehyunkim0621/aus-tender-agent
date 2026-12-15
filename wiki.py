@@ -56,6 +56,14 @@ def notice_line(notice: dict, detail: str) -> str:
             f"([[{safe_name(notice['agency'])}]], {detail})")
 
 
+def notice_path(notice: dict) -> str:
+    """Output: where the notice's note goes inside the vault, e.g.
+    "Notices/Awarded/CN3400100.md" or "Notices/Tender/VIC-341109.md"
+    """
+    folder = "Tender" if is_open_tender(notice) else "Awarded"
+    return f"Notices/{folder}/{notice['id']}.md"
+
+
 def licence_text(notices: list[dict]) -> str:
     """Output: one attribution line for each source found in these notices."""
     sources = sorted({notice["source"] for notice in notices})
@@ -287,7 +295,8 @@ def write_note(vault: str | Path, relative_path: str, text: str) -> str:
 
 
 def write_wiki(
-    notices: list[dict], vault: str | Path, new_dates: dict[str, str] | None = None
+    notices: list[dict], vault: str | Path, new_dates: dict[str, str] | None = None,
+    index_name: str = "Index.md",
 ) -> tuple[Counter, list[str], list[dict]]:
     """Write the notice, agency, supplier and index notes.
 
@@ -297,6 +306,7 @@ def write_wiki(
     Input:  notices - list of summarised notices
             vault - folder to write into
             new_dates - {notice_id: date added}, passed on to render_index
+            index_name - file name of the front page (the website needs index.md)
     Output: (counts, errors, written_notices)
               counts - files "created", "updated" and "unchanged"
               errors - one string per failure
@@ -310,7 +320,7 @@ def write_wiki(
     for notice, unified_notice in zip(notices, unify_names(notices)):
         try:
             note_text = render_notice(unified_notice)
-            write_status = write_note(vault, f"Notices/{notice['id']}.md", note_text)
+            write_status = write_note(vault, notice_path(notice), note_text)
         except (KeyError, ValueError, OSError) as error:
             errors.append(f"{notice.get('id')}: {error!r}")
             continue
@@ -327,7 +337,7 @@ def write_wiki(
             except (ValueError, OSError) as error:
                 errors.append(f"{folder}/{name}: {error!r}")
     try:
-        counts[write_note(vault, "Index.md", render_index(unified_written, new_dates))] += 1
+        counts[write_note(vault, index_name, render_index(unified_written, new_dates))] += 1
     except (ValueError, OSError) as error:
         errors.append(f"Index.md: {error!r}")
 
@@ -351,7 +361,7 @@ if __name__ == "__main__":
             print("  error:", error)
         sys.exit(0)
 
-    print(f"======== would write TenderWiki/Notices/{summarised_notices[0]['id']}.md ========")
+    print(f"======== would write TenderWiki/{notice_path(summarised_notices[0])} ========")
     print(render_notice(summarised_notices[0]))
 
     for field, entity_type, folder in (("agency", "agency", "Agencies"), ("supplier", "supplier", "Suppliers")):

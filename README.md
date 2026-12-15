@@ -16,7 +16,10 @@ Only construction notices are kept: a UNSPSC code starting `72` or `30`. For a
 tender with several codes, one match is enough.
 
 The Victorian site's [copyright page](https://www.tenders.vic.gov.au/copyright)
-reserves its rights and gives no open licence.
+reserves its rights and gives no open licence. Publishing these notes on the
+website is my own decision for a non-commercial student project: each keeps its
+attribution and a link to the source, the site says it is not an official source,
+and content will be removed on request.
 
 ### Crawling rules (Buying for Victoria)
 
@@ -93,6 +96,18 @@ now and then read its output:
     systemctl --user start aus-tender-agent.service
     journalctl --user -u aus-tender-agent.service -n 50
 
+## Website
+
+The notes can also be published with [Quartz](https://quartz.jzhao.xyz), kept in
+its own folder, `~/tender-wiki-site`. To copy the latest notes into it:
+
+    .venv/bin/python publish_site.py
+
+This is run by hand and is not part of the daily pipeline. It is the one script
+that writes outside `TenderWiki/`: it replaces the notes in the site's
+`content/` folder, using only the database. Nothing goes online until that
+folder is committed and pushed.
+
 ## Where things are written
 
 | Place | Contents |
@@ -163,3 +178,15 @@ A Buying for Victoria notice is a tender still open for bids, so it has no
 supplier or value and is not part of supplier links or value totals. Once it
 closes it leaves the site's list, and its note stays as it was. The note shows
 the closing date. The agent does not look up who won.
+
+## Known limits of the data
+
+- **Supplier names are copied from the source.** The same company can appear
+  under several spellings (`GHD` and `GHD PTY LTD`), each with its own supplier
+  note. Only differences in capital letters are merged. About 10 of 356 supplier
+  notes are affected. AusTender also gives each supplier's ABN, which could be
+  used to merge them, but adding it would change every saved notice's
+  fingerprint and make the pipeline summarise all of them again.
+- **Many AusTender titles repeat** ("project management" appears 145 times). The
+  title is a short label; the notice ID is what identifies a contract. On the
+  website the title also shows the kind of notice and the agency.
