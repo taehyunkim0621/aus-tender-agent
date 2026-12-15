@@ -64,8 +64,10 @@ def build_report(
     if len(errors) > ERRORS_SHOWN:
         lines.append(f"  and {len(errors) - ERRORS_SHOWN} more")
 
+    # Open tenders have no value, so they cannot be ranked.
+    valued_notices = [notice for notice in new_notices if notice["value_aud"] is not None]
     largest_notices = sorted(
-        new_notices, key=lambda notice: notice["value_aud"], reverse=True
+        valued_notices, key=lambda notice: notice["value_aud"], reverse=True
     )[:LARGEST_SHOWN]
     lines += ["", f"{LARGEST_SHOWN} largest new contracts:"]
     lines += [

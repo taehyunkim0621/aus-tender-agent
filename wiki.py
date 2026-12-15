@@ -4,10 +4,15 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-LICENCE_LINE = "Contains AusTender data, Department of Finance (CC BY 3.0 AU)"
+# The attribution each source needs. The Victorian site reserves copyright and
+# gives no open licence, so its line only says where the data came from.
+LICENCE_LINES = {
+    "AusTender": "Contains AusTender data, Department of Finance (CC BY 3.0 AU)",
+    "Buying for Victoria": "Source: Buying for Victoria, © State of Victoria",
+}
 SOURCE_URL = "https://api.tenders.gov.au/ocds/findById/{id}"
 
-NOTICE_ID = re.compile(r"CN\d+")          # AusTender contract notice numbers
+NOTICE_ID = re.compile(r"CN\d+|VIC-\d+")    # AusTender or Buying for Victoria
 FORBIDDEN_IN_NAMES = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
 
 
@@ -35,6 +40,12 @@ def safe_name(text: str) -> str:
     return name
 
 
+def licence_text(notices: list[dict]) -> str:
+    """Output: one attribution line for each source found in these notices."""
+    sources = sorted({notice["source"] for notice in notices})
+    return "\n".join(LICENCE_LINES[source] for source in sources)
+
+
 def unify_names(notices: list[dict]) -> list[dict]:
     """AusTender spells some companies with different capitals ("GHD PTY LTD",
     "GHD Pty Ltd"). Give each one a single spelling: the one on its oldest
@@ -46,14 +57,14 @@ def unify_names(notices: list[dict]) -> list[dict]:
     spellings = {}   # (field, lower-case name) -> chosen spelling
     for notice in sorted(notices, key=lambda notice: str(notice.get("id"))):
         for field in ("agency", "supplier"):
-            name = " ".join(str(notice.get(field, "")).split())
+            name = " ".join(str(notice.get(field) or "").split())
             spellings.setdefault((field, name.casefold()), name)
 
     unified_notices = []
     for notice in notices:
         unified_notice = dict(notice)
         for field in ("agency", "supplier"):
-            if field in notice:
+            if notice.get(field) is not None:     # an open tender has no supplier
                 name = " ".join(str(notice[field]).split())
                 unified_notice[field] = spellings[(field, name.casefold())]
         unified_notices.append(unified_notice)
@@ -68,31 +79,47 @@ def render_notice(notice: dict) -> str:
         raise ValueError(f"unexpected notice id: {notice['id']!r}")
 
     agency = safe_name(notice["agency"])
-    supplier = safe_name(notice["supplier"])
+    # An open tender has no supplier and no value, so those lines are left out
+    # rather than filled with a made-up "None" or 0.
+    value_line = ""
+    if notice["value_aud"] is not None:
+        value_line = f"value_aud: {notice['value_aud']:.2f}\n"
+    detail_lines = [f"**Agency:** [[{agency}]]"]
+    if notice["supplier"] is not None:
+        detail_lines.append(f"**Supplier:** [[{safe_name(notice['supplier'])}]]")
+    if notice["source"] == "Buying for Victoria":
+        detail_lines += [
+            f"**RFx number:** {clean_text(notice['rfx_number'])}",
+            f"**UNSPSC:** {clean_text(', '.join(notice['unspsc_codes']))}",
+            f"**Opened:** {notice['start_date']}",
+            f"**Closes:** {notice['end_date']}",
+        ]
+        source_url = notice["url"]      # built by parse_vic from the row number
+    else:
+        source_url = SOURCE_URL.format(id=notice["id"])
+    details = "\n".join(detail_lines)
     # Tags are limited to our fixed list, so they are safe inside the header.
     tags = ", ".join(notice["tags"])
 
     return f"""---
 id: {notice["id"]}
 source: {notice["source"]}
-value_aud: {notice["value_aud"]:.2f}
-start_date: {notice["start_date"]}
+{value_line}start_date: {notice["start_date"]}
 end_date: {notice["end_date"]}
 category: {notice["category"]}
 tags: [{tags}]
 ---
 # {clean_text(notice["title"])}
 
-**Agency:** [[{agency}]]
-**Supplier:** [[{supplier}]]
+{details}
 
 ## Summary
 {clean_text(notice["summary"])}
 
 ## Source
-{SOURCE_URL.format(id=notice["id"])}
+{source_url}
 
-{LICENCE_LINE}
+{licence_text([notice])}
 """
 
 
@@ -103,6 +130,8 @@ def group_by(notices: list[dict], field: str) -> dict[str, list[dict]]:
     """
     notices_by_name = {}
     for notice in notices:
+        if notice[field] is None:
+            continue                # no supplier yet, so no supplier note
         try:
             name = safe_name(notice[field])
         except ValueError as error:
@@ -113,29 +142,36 @@ def group_by(notices: list[dict], field: str) -> dict[str, list[dict]]:
 
 
 def render_entity(name: str, entity_type: str, notices: list[dict]) -> str:
-    """Output: text of one agency or supplier note, linking to each of its notices.
+    """Input:  name - the agency or supplier; entity_type - "agency" or "supplier"
+            notices - its notices
+    Output: text of one agency or supplier note, linking to each of its notices.
     Totals use value_aud from the source data, never a number from the model.
     """
-    notices_by_value = sorted(notices, key=lambda notice: (-notice["value_aud"], notice["id"]))
-    total_value = sum(notice["value_aud"] for notice in notices_by_value)
+    # Biggest first; notices with no value go last.
+    notices_by_value = sorted(
+        notices, key=lambda notice: (-(notice["value_aud"] or 0), notice["id"]))
+    known_values = [notice["value_aud"] for notice in notices if notice["value_aud"] is not None]
+    total_value = sum(known_values)
+    total_line = f"total_value_aud: {total_value:.2f}\n" if known_values else ""
+    total_shown = f"${total_value:,.2f}" if known_values else "not published"
     notice_lines = "\n".join(
-        f"- [[{notice['id']}]] {clean_text(notice['title'])} (${notice['value_aud']:,.2f})"
+        f"- [[{notice['id']}]] {clean_text(notice['title'])}"
+        + ("" if notice["value_aud"] is None else f" (${notice['value_aud']:,.2f})")
         for notice in notices_by_value
     )
     return f"""---
 type: {entity_type}
 notice_count: {len(notices_by_value)}
-total_value_aud: {total_value:.2f}
----
+{total_line}---
 # {name}
 
 **Notices:** {len(notices_by_value)}
-**Total value:** ${total_value:,.2f}
+**Total value:** {total_shown}
 
 ## Notices
 {notice_lines}
 
-{LICENCE_LINE}
+{licence_text(notices)}
 """
 
 
@@ -162,11 +198,14 @@ def render_index(notices: list[dict], new_dates: dict[str, str] | None = None) -
     notices_newest_first = sorted(notices, key=lambda notice: (notice["start_date"], notice["id"]), reverse=True)
     newest_lines = "\n".join(
         f"- [[{notice['id']}]] {clean_text(notice['title'])} "
-        f"([[{safe_name(notice['agency'])}]], starts {notice['start_date']})"
+        f"([[{safe_name(notice['agency'])}]], "
+        f"{'starts' if notice['value_aud'] is not None else 'opened'} {notice['start_date']})"
         for notice in notices_newest_first[:NEWEST_COUNT]
     )
 
-    notices_by_agency = group_by(notices, "agency")
+    # Ranked by value, so notices without one are not counted here.
+    valued_notices = [notice for notice in notices if notice["value_aud"] is not None]
+    notices_by_agency = group_by(valued_notices, "agency")
     total_by_agency = {name: sum(notice["value_aud"] for notice in agency_notices) for name, agency_notices in notices_by_agency.items()}
     top_agency_names = sorted(total_by_agency, key=lambda name: (-total_by_agency[name], name))[:TOP_AGENCIES_COUNT]
     agency_lines = "\n".join(
@@ -185,7 +224,7 @@ def render_index(notices: list[dict], new_dates: dict[str, str] | None = None) -
 ## Top agencies by total value
 {agency_lines}
 
-{LICENCE_LINE}
+{licence_text(notices)}
 """
 
 

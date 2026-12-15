@@ -20,15 +20,27 @@ CREATE TABLE IF NOT EXISTS notices (
     source     TEXT NOT NULL,
     title      TEXT NOT NULL,
     agency     TEXT NOT NULL,
-    supplier   TEXT NOT NULL,
-    value_aud  REAL NOT NULL,
+    supplier   TEXT,
+    value_aud  REAL,
     start_date TEXT NOT NULL,
     end_date   TEXT NOT NULL,
     category   TEXT NOT NULL,
     summary    TEXT NOT NULL,
-    tags       TEXT NOT NULL
+    tags       TEXT NOT NULL,
+    -- the last three are only used by Buying for Victoria
+    rfx_number   TEXT,
+    unspsc_codes TEXT,
+    url          TEXT,
+    -- an awarded AusTender contract must still have a supplier and a value
+    CHECK (source != 'AusTender' OR (supplier IS NOT NULL AND value_aud IS NOT NULL))
 )
 """
+
+# Columns that are NULL for AusTender; load_state leaves them out of the notice.
+OPTIONAL_KEYS = ("rfx_number", "unspsc_codes", "url")
+# The columns a database made by the earlier version has.
+OLD_COLUMNS = ("id, hash, source, title, agency, supplier, value_aud, "
+               "start_date, end_date, category, summary, tags")
 
 CREATE_RUNS = "CREATE TABLE IF NOT EXISTS runs (finished_at TEXT NOT NULL)"
 CREATE_FETCHES = "CREATE TABLE IF NOT EXISTS fetches (next_fetch_from TEXT NOT NULL)"
@@ -41,10 +53,10 @@ SAVE_ADDED = "INSERT OR IGNORE INTO added (notice_id, added_date) VALUES (?, ?)"
 SAVE_NOTICE = """
 INSERT OR REPLACE INTO notices
     (id, hash, source, title, agency, supplier, value_aud,
-     start_date, end_date, category, summary, tags)
+     start_date, end_date, category, summary, tags, rfx_number, unspsc_codes, url)
 VALUES
     (:id, :hash, :source, :title, :agency, :supplier, :value_aud,
-     :start_date, :end_date, :category, :summary, :tags)
+     :start_date, :end_date, :category, :summary, :tags, :rfx_number, :unspsc_codes, :url)
 """
 
 
@@ -67,6 +79,45 @@ def has_table(connection: sqlite3.Connection, table_name: str) -> bool:
     return found_row is not None
 
 
+def upgrade_database(state_path: str | Path) -> bool:
+    """Rebuild the notices table of a database made by the earlier version.
+    SQLite cannot remove NOT NULL from a column, so the rows are copied into a
+    new table. A backup file is written first.
+
+    Input:  state_path - the database file
+    Output: True if it was upgraded, False if there was nothing to do
+    """
+    state_path = Path(state_path)
+    if not state_path.exists():
+        return False
+    connection = sqlite3.connect(state_path)
+    try:
+        # table_info gives one row per column; item 1 is the column's name.
+        column_names = [row[1] for row in connection.execute("PRAGMA table_info(notices)")]
+        if not column_names or "url" in column_names:
+            return False
+        backup_path = state_path.with_name(state_path.name + ".bak")
+        backup_connection = sqlite3.connect(backup_path)
+        try:
+            connection.backup(backup_connection)
+        finally:
+            backup_connection.close()
+        # One transaction: if any step fails, the old table is left as it was.
+        # BEGIN is explicit because Python does not start one for ALTER TABLE.
+        with connection:
+            connection.execute("BEGIN")
+            connection.execute("ALTER TABLE notices RENAME TO notices_old")
+            connection.execute(CREATE_NOTICES)
+            connection.execute(
+                f"INSERT INTO notices ({OLD_COLUMNS}) SELECT {OLD_COLUMNS} FROM notices_old"
+            )
+            connection.execute("DROP TABLE notices_old")
+    finally:
+        connection.close()
+    print(f"database upgraded; backup saved to {backup_path}")
+    return True
+
+
 def load_state(state_path: str | Path) -> dict:
     """Read the saved state from the database.
 
@@ -87,6 +138,11 @@ def load_state(state_path: str | Path) -> dict:
             notice = dict(row)
             saved_hash = notice.pop("hash")  # the hash is not part of the notice
             notice["tags"] = json.loads(notice["tags"])  # JSON text -> list
+            if notice.get("unspsc_codes") is not None:
+                notice["unspsc_codes"] = json.loads(notice["unspsc_codes"])  # -> dict
+            for key in OPTIONAL_KEYS:
+                if notice.get(key) is None:
+                    notice.pop(key, None)
             notices[notice["id"]] = {"hash": saved_hash, "notice": notice}
         # MAX gives the latest finish time, or None if there are no runs yet.
         last_run = connection.execute("SELECT MAX(finished_at) FROM runs").fetchone()[0]
@@ -148,6 +204,7 @@ def save_state(state: dict, state_path: str | Path) -> None:
     """Write the state to the database, all in one transaction."""
     state_path = Path(state_path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade_database(state_path)
     connection = sqlite3.connect(state_path)  # creates the file if it is missing
     try:
         # One transaction: every write below is saved together, or none are.
@@ -160,7 +217,14 @@ def save_state(state: dict, state_path: str | Path) -> None:
             for saved_entry in state["notices"].values():
                 notice = saved_entry["notice"]
                 # A column cannot hold a list, so tags are stored as JSON text.
-                database_row = {**notice, "hash": saved_entry["hash"], "tags": json.dumps(notice["tags"])}
+                unspsc_codes = notice.get("unspsc_codes")
+                database_row = {
+                    "rfx_number": None, "url": None,    # overwritten if the notice has them
+                    **notice,
+                    "hash": saved_entry["hash"],
+                    "tags": json.dumps(notice["tags"]),
+                    "unspsc_codes": None if unspsc_codes is None else json.dumps(unspsc_codes),
+                }
                 # ":name" placeholders keep values separate from the SQL text,
                 # so a hostile title is only ever stored, never run.
                 connection.execute(SAVE_NOTICE, database_row)
