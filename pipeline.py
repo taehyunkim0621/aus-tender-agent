@@ -9,6 +9,7 @@ from dedup import (all_notices, classify, load_next_fetch_from, load_state, mark
                    save_next_fetch_from, save_state)
 from fetch_austender import fetch_all
 from parse_austender import load_notices
+from report import build_report
 from runlog import append_run_log
 from summarise import summarise
 from wiki import render_notice, write_wiki
@@ -181,14 +182,16 @@ def count_changes(notes_before: dict[Path, str], notes_after: dict[Path, str]) -
     return created_count, updated_count
 
 
-def run_command(mode: str | None, limit: int, fetch: bool, tally: dict[str, int]) -> None:
+def run_command(mode: str | None, limit: int, fetch: bool, tally: dict) -> None:
     """Do what the command line asked for.
 
     Input:  mode - "--write", "--summarise" or None (look only)
             limit - the most notices to send to the model
             fetch - download new notices first
-            tally - {"fetched": int, "errors": int}, filled in as the run goes,
-                    so the numbers survive a crash
+            tally - numbers for the run log and email, filled in as the run
+                    goes, so they survive a crash: {"fetched": int,
+                    "duplicates": int, "summarised": int, "errors": list of str,
+                    "new_notices": list of parsed notices}
     """
     # python pipeline.py --summarise 2  -> call the model for 2 notices
     # python pipeline.py --write 20     -> summarise, write and save, in batches
@@ -203,11 +206,13 @@ def run_command(mode: str | None, limit: int, fetch: bool, tally: dict[str, int]
         print("DRY RUN: nothing is sent to the model and no notes are written")
 
     if fetch and not fetch_new():
-        tally["errors"] += 1
+        tally["errors"].append("fetch incomplete")
 
     work_plan = plan()   # dict: see plan() for its keys
     notices_to_summarise = work_plan["new"] + work_plan["changed"]
     tally["fetched"] = len(notices_to_summarise)
+    tally["duplicates"] = len(work_plan["duplicates"])
+    tally["new_notices"] = work_plan["new"]
     minutes = round(len(notices_to_summarise) * SECONDS_PER_NOTICE / 60)
 
     print(f"construction contracts found : {work_plan['contracts']}")
@@ -231,31 +236,43 @@ def run_command(mode: str | None, limit: int, fetch: bool, tally: dict[str, int]
         # returns (number saved, list of failed id strings, list of error strings)
         saved_count, failed_ids, errors = process_in_batches(
             notices_to_summarise[:limit], work_plan["state"])
-        tally["errors"] += len(failed_ids) + len(errors)
+        tally["summarised"] = saved_count
+        tally["errors"] += [f"{notice_id}: summary failed" for notice_id in failed_ids]
+        tally["errors"] += errors
         print(f"saved this run: {saved_count}  failed to summarise: {len(failed_ids)}")
         for error in errors:
             print(f"  error: {error}")
 
 
 def main() -> None:
-    """Read the command line, run it, and log every --write run."""
+    """Read the command line, run it, and log and report every --write run."""
     # --fetch may be added to any command, to download new notices first
     arguments = [argument for argument in sys.argv[1:] if argument != "--fetch"]
     mode, limit = (arguments[0], int(arguments[1])) if len(arguments) == 2 else (None, 0)
 
     started = datetime.now(timezone.utc)
     notes_before = read_notes(VAULT)
-    tally = {"fetched": 0, "errors": 0}
+    tally = {"fetched": 0, "duplicates": 0, "summarised": 0, "errors": [], "new_notices": []}
+    crashed = False
     try:
         run_command(mode, limit, "--fetch" in sys.argv, tally)
-    except BaseException:       # includes Ctrl+C
-        tally["errors"] += 1
+    except BaseException as error:       # includes Ctrl+C
+        crashed = True
+        # Only the error's type: its message could hold private details.
+        tally["errors"].append(f"run stopped: {type(error).__name__}")
         raise                   # still stop, and still show the error
     finally:                    # runs after success and after a crash
         if mode == "--write":
             created_count, updated_count = count_changes(notes_before, read_notes(VAULT))
             print(append_run_log(VAULT / LOG_FILE, started, tally["fetched"],
-                                 created_count, updated_count, tally["errors"]))
+                                 created_count, updated_count, len(tally["errors"])))
+            # returns (subject string, body string); printed for now, not sent
+            subject, body = build_report(
+                started=started, collected=tally["fetched"],
+                duplicates=tally["duplicates"], summarised=tally["summarised"],
+                created=created_count, updated=updated_count, errors=tally["errors"],
+                new_notices=tally["new_notices"], crashed=crashed)
+            print(f"\nSubject: {subject}\n\n{body}")
 
 
 if __name__ == "__main__":
