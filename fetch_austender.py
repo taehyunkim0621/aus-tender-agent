@@ -88,11 +88,12 @@ def fetch_all(start_date: str, end_date: str, max_pages: int) -> bool:
         if page_number == 1 and is_no_records(response_body):
             print("no records in this date range")
             return True     # nothing to save: raw/ holds only real data
-        save_raw(response_body, f"{start_date}_{end_date}_page_{page_number:03d}.json")
         release_package = parse_page(response_body)
         if release_package is None:
             print(f"stopped at page {page_number}: bad response")
             break
+        # Saved only after the check: one bad file in raw/ would crash every later run.
+        save_raw(response_body, f"{start_date}_{end_date}_page_{page_number:03d}.json")
         contract_ids_found |= construction_ids(release_package)
         print(f"page {page_number}: {len(contract_ids_found)} construction contracts so far")
         url = release_package.get("links", {}).get("next")
