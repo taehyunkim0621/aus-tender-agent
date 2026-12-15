@@ -8,7 +8,9 @@ from config import LOCAL_TIME, LOG_FILE, STATE_FILE, VAULT
 from dedup import (all_notices, classify, load_next_fetch_from, load_state, mark_done,
                    save_next_fetch_from, save_state)
 from fetch_austender import fetch_all
+from fetch_vic import fetch_vic
 from parse_austender import load_notices
+from parse_vic import load_vic_notices
 from report import build_report
 from runlog import append_run_log
 from send_email import send_email
@@ -45,16 +47,22 @@ def plan(vault: Path = VAULT) -> dict:
 
     Input:  vault - the notes folder, which also holds the state database
     Output: dict with these keys
-              contracts              int, construction contracts found
+              contracts              int, AusTender construction contracts found
+              open_tenders           int, Victorian construction tenders found
+              skipped_rows           int, Victorian rows that could not be read
               notices                list of parsed notices (all of them)
               state                  dict, what is saved in the state database
               new, changed, duplicates   lists of parsed notices
     """
-    notices, contract_count = load_notices()
+    contract_notices, contract_count = load_notices()
+    vic_notices, skipped_row_count = load_vic_notices()
+    notices = contract_notices + vic_notices
     state = load_state(vault / STATE_FILE)
     new, changed, duplicates = classify(notices, state)
     return {
         "contracts": contract_count,
+        "open_tenders": len(vic_notices),
+        "skipped_rows": skipped_row_count,
         "notices": notices,
         "state": state,
         "new": new,
@@ -206,17 +214,24 @@ def run_command(mode: str | None, limit: int, fetch: bool, tally: dict) -> None:
     else:
         print("DRY RUN: nothing is sent to the model and no notes are written")
 
+    # One source failing does not stop the other.
     if fetch and not fetch_new():
-        tally["errors"].append("fetch incomplete")
+        tally["errors"].append("AusTender fetch incomplete")
+    if fetch and not fetch_vic():
+        tally["errors"].append("Buying for Victoria fetch incomplete")
 
     work_plan = plan()   # dict: see plan() for its keys
     notices_to_summarise = work_plan["new"] + work_plan["changed"]
     tally["fetched"] = len(notices_to_summarise)
     tally["duplicates"] = len(work_plan["duplicates"])
     tally["new_notices"] = work_plan["new"]
+    if work_plan["skipped_rows"]:
+        tally["errors"].append(
+            f"{work_plan['skipped_rows']} Buying for Victoria rows could not be read")
     minutes = round(len(notices_to_summarise) * SECONDS_PER_NOTICE / 60)
 
     print(f"construction contracts found : {work_plan['contracts']}")
+    print(f"open Victorian tenders found : {work_plan['open_tenders']}")
     print(f"notices parsed               : {len(work_plan['notices'])}")
     print(f"already done (duplicates)    : {len(work_plan['duplicates'])}")
     print(f"new                          : {len(work_plan['new'])}")

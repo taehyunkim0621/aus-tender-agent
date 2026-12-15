@@ -3,6 +3,7 @@
 The LLM may only produce summary, category and tags. Everything else
 (id, agency, supplier, value, dates) is copied from the source data.
 """
+import re
 
 TAGS = (
     # type of work
@@ -25,6 +26,17 @@ CATEGORIES = (
     "Civil and infrastructure",
     "Other",
 )
+
+# A sector tag on an open tender is kept only if one of these whole words is in
+# its title, agency or category names. The model tends to guess sectors.
+SECTOR_WORDS = {
+    "defence": ("defence", "military", "army", "navy"),
+    "residential": ("residential", "housing", "homes", "dwellings", "tenancies"),
+    "health-education": ("health", "hospital", "medical", "school", "schools",
+                         "education", "university", "tafe"),
+    "parks-environment": ("parks", "parkland", "environment", "environmental",
+                          "conservation", "forest"),
+}
 
 MAX_TAGS = 4
 MAX_SUMMARY_CHARS = 600
@@ -97,3 +109,15 @@ def validate_llm_output(llm_output: object) -> dict:
         raise ValueError('"general" is a fallback and must be the only tag')
 
     return {"summary": summary.strip(), "category": category, "tags": tags}
+
+
+def drop_unsupported_sector_tags(tags: list[str], source_text: str) -> list[str]:
+    """Input:  tags - validated tags from the model
+            source_text - the notice's title, agency and category names
+    Output: the tags without sectors the text never mentions, or ["general"]
+            if none are left
+    """
+    words_in_text = set(re.findall(r"[a-z]+", source_text.lower()))
+    kept_tags = [tag for tag in tags
+                 if tag not in SECTOR_WORDS or words_in_text & set(SECTOR_WORDS[tag])]
+    return kept_tags or ["general"]
