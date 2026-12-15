@@ -20,6 +20,7 @@ def build_report(
     *,
     started: datetime,
     collected: int,
+    tenders_collected: int = 0,
     duplicates: int,
     summarised: int,
     created: int,
@@ -32,6 +33,8 @@ def build_report(
 
     Input:  started - when the run began, with a time zone
             collected - notices found new or changed
+            tenders_collected - how many of those are open tenders; the rest
+                                are awarded contracts
             duplicates - notices skipped because they were already saved
             summarised - notices summarised, tagged and saved
             created, updated - note files
@@ -54,6 +57,8 @@ def build_report(
         f"Run started:        {started_local:%Y-%m-%d %H:%M %Z}",
         f"Status:             {status}",
         f"Notices collected:  {collected}",
+        f"  contracts:        {collected - tenders_collected}",
+        f"  open tenders:     {tenders_collected}",
         f"Duplicates skipped: {duplicates}",
         f"Summarised:         {summarised}",
         f"Notes created:      {created}",
@@ -69,7 +74,12 @@ def build_report(
     largest_notices = sorted(
         valued_notices, key=lambda notice: notice["value_aud"], reverse=True
     )[:LARGEST_SHOWN]
-    lines += ["", f"{LARGEST_SHOWN} largest new contracts:"]
+    # "5 largest" is only true when there are more than 5 to choose from.
+    if len(valued_notices) > LARGEST_SHOWN:
+        heading = f"{LARGEST_SHOWN} largest new contracts:"
+    else:
+        heading = "New contracts, largest first:"
+    lines += ["", heading]
     lines += [
         f"  ${notice['value_aud']:,.2f}  {notice['id']}  {one_line(notice['title'])}"
         for notice in largest_notices

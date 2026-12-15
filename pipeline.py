@@ -15,7 +15,7 @@ from report import build_report
 from runlog import append_run_log
 from send_email import send_email
 from summarise import summarise
-from wiki import render_notice, write_wiki
+from wiki import is_open_tender, render_notice, write_wiki
 
 SECONDS_PER_NOTICE = 12   # measured on the 10-notice test: roughly 9-17 s each
 FIRST_FETCH_FROM = "2026-11-01"   # where the first batch of raw/ files ends
@@ -199,8 +199,8 @@ def run_command(mode: str | None, limit: int, fetch: bool, tally: dict) -> None:
             fetch - download new notices first
             tally - numbers for the run log and email, filled in as the run
                     goes, so they survive a crash: {"fetched": int,
-                    "duplicates": int, "summarised": int, "errors": list of str,
-                    "new_notices": list of parsed notices}
+                    "fetched_tenders": int, "duplicates": int, "summarised": int,
+                    "errors": list of str, "new_notices": list of parsed notices}
     """
     # python pipeline.py --summarise 2  -> call the model for 2 notices
     # python pipeline.py --write 20     -> summarise, write and save, in batches
@@ -223,6 +223,7 @@ def run_command(mode: str | None, limit: int, fetch: bool, tally: dict) -> None:
     work_plan = plan()   # dict: see plan() for its keys
     notices_to_summarise = work_plan["new"] + work_plan["changed"]
     tally["fetched"] = len(notices_to_summarise)
+    tally["fetched_tenders"] = sum(is_open_tender(notice) for notice in notices_to_summarise)
     tally["duplicates"] = len(work_plan["duplicates"])
     tally["new_notices"] = work_plan["new"]
     if work_plan["skipped_rows"]:
@@ -268,7 +269,7 @@ def main() -> None:
 
     started = datetime.now(timezone.utc)
     notes_before = read_notes(VAULT)
-    tally = {"fetched": 0, "duplicates": 0, "summarised": 0, "errors": [], "new_notices": []}
+    tally = {"fetched": 0, "fetched_tenders": 0, "duplicates": 0, "summarised": 0, "errors": [], "new_notices": []}
     crashed = False
     try:
         run_command(mode, limit, "--fetch" in sys.argv, tally)
@@ -285,6 +286,7 @@ def main() -> None:
             # returns (subject string, body string)
             subject, body = build_report(
                 started=started, collected=tally["fetched"],
+                tenders_collected=tally["fetched_tenders"],
                 duplicates=tally["duplicates"], summarised=tally["summarised"],
                 created=created_count, updated=updated_count, errors=tally["errors"],
                 new_notices=tally["new_notices"], crashed=crashed)
