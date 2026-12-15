@@ -1,5 +1,107 @@
 # aus-tender-agent
-AI-powered Australian government procurement knowledge base
+An agent that collects Australian government construction notices, has a local
+AI model summarise and tag them, and writes a linked Obsidian wiki. It runs once
+a day and emails a report.
+
+## Sources
+
+| | AusTender | Buying for Victoria |
+|---|---|---|
+| Notices | awarded federal contracts | open state tenders |
+| How | OCDS API (JSON) | public list page (HTML) |
+| Supplier and value | yes | none: not yet awarded |
+| Attribution on each note | Contains AusTender data, Department of Finance (CC BY 3.0 AU) | Source: Buying for Victoria, © State of Victoria |
+
+Only construction notices are kept: a UNSPSC code starting `72` or `30`. For a
+tender with several codes, one match is enough.
+
+The Victorian site's [copyright page](https://www.tenders.vic.gov.au/copyright)
+reserves its rights and gives no open licence.
+
+### Crawling rules (Buying for Victoria)
+
+- `robots.txt` is read first and obeyed. It disallows individual tender pages
+  (`/tender/view`), so only the list at `/tenders/open` is read.
+- At least 5 seconds between requests, and at most 10 list pages per run.
+- The User-Agent gives a contact name and email.
+- No log in, proxies or stealth browser.
+
+## How it works
+
+    fetch  ->  raw/  ->  parse  ->  compare with database  ->  summarise  ->  notes  ->  email
+
+The model (`qwen3:8b`, run by Ollama on this machine) writes only the summary,
+category and tags. IDs, names, values and dates come from the source. Only new
+or changed notices are summarised.
+
+## Setup
+
+Developed on Fedora Linux with Python 3.14. You need [Ollama](https://ollama.com).
+The project is expected at `~/aus-tender-agent`, and every command below is run
+from that folder.
+
+1. Install the libraries and the model:
+
+       python3 -m venv .venv
+       .venv/bin/pip install -r requirements.txt
+       ollama pull qwen3:8b
+
+2. Create `.env` in the project folder. It is ignored by Git.
+
+       CRAWLER_CONTACT_NAME="your-name"
+       CRAWLER_CONTACT_EMAIL="your-portfolio-address@example.com"
+
+   The Victorian fetcher refuses to run while these placeholders remain.
+
+3. Set up the email report, outside the project so it cannot be committed:
+
+   - In Google Cloud, enable the Gmail API, create an OAuth client of type
+     "Desktop app" and save it as `~/.config/aus-tender-agent/credentials.json`.
+   - Create `~/.config/aus-tender-agent/config.toml`:
+
+         [email]
+         recipient = "your-portfolio-address@example.com"
+
+   - Log in once: `.venv/bin/python gmail_auth.py`. The only permission asked
+     for is `gmail.send`.
+
+   While the OAuth app is in "Testing", Google ends the login after 7 days, so
+   this step has to be repeated.
+
+## Running it
+
+| Command | What it does |
+|---|---|
+| `.venv/bin/python pipeline.py` | Dry run: shows what is waiting, writes nothing |
+| `.venv/bin/python pipeline.py --summarise 2` | Tries the model on 2 notices, writes nothing |
+| `.venv/bin/python pipeline.py --fetch --write 500` | Full run: fetch, summarise up to 500, write notes, email the report |
+
+A new copy of the project has no data. The daily run fetches AusTender contracts
+modified from 1 November 2026; `.venv/bin/python fetch_austender.py` also
+downloads October 2026. Summarising takes about 12 seconds per notice.
+
+### Daily schedule
+
+    mkdir -p ~/.config/systemd/user
+    cp systemd/aus-tender-agent.* ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now aus-tender-agent.timer
+
+It runs at 9am, or when the timer next starts if the computer was off. To run it
+now and then read its output:
+
+    systemctl --user start aus-tender-agent.service
+    journalctl --user -u aus-tender-agent.service -n 50
+
+## Where things are written
+
+| Place | Contents |
+|---|---|
+| `TenderWiki/` | the notes (set `TENDER_WIKI_DIR` to use another folder) |
+| `TenderWiki/.state/` | the database, its backup and the run log |
+| `raw/` | responses as downloaded |
+| `~/.config/aus-tender-agent/token.json` | the Gmail login |
+| `~/.local/state/aus-tender-agent/email.log` | email failures |
 
 ## Prompt injection
 
