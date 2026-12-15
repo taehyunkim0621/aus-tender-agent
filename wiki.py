@@ -1,8 +1,11 @@
 import os
 import re
 from collections import Counter
+from datetime import datetime
 from html import escape
 from pathlib import Path
+
+from config import LOCAL_TIME
 
 # The attribution each source needs. The Victorian site reserves copyright and
 # gives no open licence, so its line only says where the data came from.
@@ -38,6 +41,19 @@ def safe_name(text: str) -> str:
     if not name:
         raise ValueError(f"name is empty after cleaning: {text!r}")
     return name
+
+
+def is_open_tender(notice: dict) -> bool:
+    """Output: True for a Victorian tender, False for an awarded AusTender contract."""
+    return notice["source"] == "Buying for Victoria"
+
+
+def notice_line(notice: dict, detail: str) -> str:
+    """Input:  notice - summarised notice; detail - text shown after the agency
+    Output: one "- [[id]] title ([[agency]], detail)" line for the index
+    """
+    return (f"- [[{notice['id']}]] {clean_text(notice['title'])} "
+            f"([[{safe_name(notice['agency'])}]], {detail})")
 
 
 def licence_text(notices: list[dict]) -> str:
@@ -98,8 +114,12 @@ def render_notice(notice: dict) -> str:
     else:
         source_url = SOURCE_URL.format(id=notice["id"])
     details = "\n".join(detail_lines)
-    # Tags are limited to our fixed list, so they are safe inside the header.
-    tags = ", ".join(notice["tags"])
+    if is_open_tender(notice):
+        kind_tag, status = "tender", f"Open tender, closes {notice['end_date']}"
+    else:
+        kind_tag, status = "awarded", "Awarded contract"
+    # Tags are limited to our fixed lists, so they are safe inside the header.
+    tags = ", ".join([kind_tag, *notice["tags"]])
 
     return f"""---
 id: {notice["id"]}
@@ -111,6 +131,7 @@ tags: [{tags}]
 ---
 # {clean_text(notice["title"])}
 
+**Status:** {status}
 {details}
 
 ## Summary
@@ -179,29 +200,42 @@ NEWEST_COUNT = 20
 TOP_AGENCIES_COUNT = 10
 
 
-def render_index(notices: list[dict], new_dates: dict[str, str] | None = None) -> str:
+def render_index(
+    notices: list[dict], new_dates: dict[str, str] | None = None, today: str | None = None
+) -> str:
     """Input:  notices - list of summarised notices
             new_dates - {notice_id: "YYYY-MM-DD" added} for "New this week"
-    Output: the front page: notices added this week, newest notices (by contract
-            start date) and the agencies with the highest total contract value.
+            today - Australian date "YYYY-MM-DD"; pass one to test
+    Output: the front page: notices added this week, newest awarded contracts
+            (by start date), open tenders (soonest closing first) and the
+            agencies with the highest total contract value.
     """
     new_dates = new_dates or {}
+    today = today or datetime.now(LOCAL_TIME).date().isoformat()
     added_notices = sorted(
         (notice for notice in notices if notice["id"] in new_dates),
         key=lambda notice: (new_dates[notice["id"]], notice["id"]), reverse=True)
     added_lines = "\n".join(
-        f"- [[{notice['id']}]] {clean_text(notice['title'])} "
-        f"([[{safe_name(notice['agency'])}]], added {new_dates[notice['id']]})"
+        notice_line(notice, ("tender, " if is_open_tender(notice) else "")
+                    + f"added {new_dates[notice['id']]}")
         for notice in added_notices
     ) or "Nothing new in the last 7 days."
 
-    notices_newest_first = sorted(notices, key=lambda notice: (notice["start_date"], notice["id"]), reverse=True)
-    newest_lines = "\n".join(
-        f"- [[{notice['id']}]] {clean_text(notice['title'])} "
-        f"([[{safe_name(notice['agency'])}]], "
-        f"{'starts' if notice['value_aud'] is not None else 'opened'} {notice['start_date']})"
-        for notice in notices_newest_first[:NEWEST_COUNT]
-    )
+    awarded_newest_first = sorted(
+        (notice for notice in notices if not is_open_tender(notice)),
+        key=lambda notice: (notice["start_date"], notice["id"]), reverse=True)
+    awarded_lines = "\n".join(
+        notice_line(notice, f"starts {notice['start_date']}")
+        for notice in awarded_newest_first[:NEWEST_COUNT]
+    ) or "No awarded contracts yet."
+
+    # A tender whose closing date has passed drops off this list.
+    open_tenders = sorted(
+        (notice for notice in notices if is_open_tender(notice) and notice["end_date"] >= today),
+        key=lambda notice: (notice["end_date"], notice["id"]))
+    tender_lines = "\n".join(
+        notice_line(notice, f"closes {notice['end_date']}") for notice in open_tenders
+    ) or "No open tenders."
 
     # Ranked by value, so notices without one are not counted here.
     valued_notices = [notice for notice in notices if notice["value_aud"] is not None]
@@ -218,8 +252,11 @@ def render_index(notices: list[dict], new_dates: dict[str, str] | None = None) -
 ## New this week
 {added_lines}
 
-## Newest notices
-{newest_lines}
+## Newest awarded contracts
+{awarded_lines}
+
+## Open tenders
+{tender_lines}
 
 ## Top agencies by total value
 {agency_lines}
