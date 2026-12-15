@@ -3,12 +3,24 @@ import json
 from pathlib import Path
 import time
 from http.client import HTTPException
+from urllib.error import HTTPError
 
 BASE_URL = "https://api.tenders.gov.au/ocds/findByDates/contractLastModified"
+NO_RECORDS_CODE = 100   # the API's errorCode for "No Records found for Date Range"
 
 def build_url(start_date: str, end_date: str) -> str:
     """Input: two dates as "YYYY-MM-DD". Output: the API address for that range."""
     return f"{BASE_URL}/{start_date}T00:00:00Z/{end_date}T00:00:00Z"
+
+def is_no_records(response_body: bytes) -> bool:
+    """Input:  response_body - what the API sent
+    Output: True if it says the date range holds no records
+    """
+    try:
+        reply = json.loads(response_body)
+    except ValueError:
+        return False
+    return isinstance(reply, dict) and reply.get("errorCode") == NO_RECORDS_CODE
 
 def fetch_page(url: str, attempts: int = 3) -> bytes | None:
     """Download one page. Output: the raw response, or None if every attempt fails."""
@@ -17,6 +29,11 @@ def fetch_page(url: str, attempts: int = 3) -> bytes | None:
             with urlopen(url, timeout=30) as response:
                 return response.read()
         except (OSError, HTTPException) as error:
+            # The API answers an empty date range with "400 Bad Request".
+            if isinstance(error, HTTPError) and error.code == 400:
+                error_body = error.read()
+                if is_no_records(error_body):
+                    return error_body
             print(f"attempt {attempt} failed: {error}")
             if attempt < attempts:
                 time.sleep(5)
@@ -68,6 +85,9 @@ def fetch_all(start_date: str, end_date: str, max_pages: int) -> bool:
         if response_body is None:
             print(f"stopped at page {page_number}: could not fetch it")
             break
+        if page_number == 1 and is_no_records(response_body):
+            print("no records in this date range")
+            return True     # nothing to save: raw/ holds only real data
         save_raw(response_body, f"{start_date}_{end_date}_page_{page_number:03d}.json")
         release_package = parse_page(response_body)
         if release_package is None:
